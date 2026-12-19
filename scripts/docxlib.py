@@ -9,6 +9,7 @@ NS = {'w': W}
 CODE_FONTS = {'Courier New', 'Courier', 'Consolas', 'Menlo', 'Monaco', 'Source Code Pro', 'Fira Code'}
 CAPTION_TEXT = re.compile(r'(Table|Figure) ([A-Z]|\d+)(\.\d+)?:')
 TABLE_CAPTION_TEXT = re.compile(r'Table ([A-Z]|\d+)(\.\d+)?:')
+NUMERIC = re.compile(r'[\d\s.,%()+\-–—=<>≤≥/:±]*\d[\d\s.,%()+\-–—=<>≤≥/:±]*|[—–-]?')
 BODY_STYLES = {None, 'Normal', 'BodyText', 'BodyText1', 'BodyText2', 'BodyTextIndent', 'NormalWeb'}
 
 

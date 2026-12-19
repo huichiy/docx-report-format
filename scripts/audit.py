@@ -6,7 +6,7 @@ choices (caption side, paragraph indent, cell alignment) with whether each is un
 """
 import argparse, collections, json, re, sys
 
-from docxlib import (NS, q, load, text, style, is_heading, is_code, is_list, is_caption,
+from docxlib import (NS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
                      is_table_caption, is_layout_table, is_empty, text_width, body_start,
                      table_width, doc_kind, has_drawing)
 
@@ -84,14 +84,20 @@ def audit(path):
                                                for s in t.iter(q('shd'))))
     add('table-shading', shaded, f'{shaded} tables with coloured fills')
     cell_jc = collections.Counter()
+    follows_mixed = True  # numbers centred, text left: the 'mixed' rule
     for t in data_tables:
         for tr in t.findall('w:tr', NS)[1:]:
             for tc in tr.findall('w:tc', NS):
+                want = 'center' if NUMERIC.fullmatch(text(tc)) else 'left'
                 for p in tc.findall('w:p', NS):
                     j = p.find('w:pPr/w:jc', NS)
-                    cell_jc[j.get(q('val')) if j is not None else 'inherit'] += 1
+                    got = j.get(q('val')) if j is not None else 'inherit'
+                    cell_jc[got] += 1
+                    follows_mixed &= got == want
     explicit = {k: v for k, v in cell_jc.items() if k != 'inherit'}
-    add('table-cell-align', len(explicit) > 1, f'body-cell alignment counts {dict(cell_jc)}')
+    is_mixed_rule = len(explicit) > 1 and follows_mixed
+    add('table-cell-align', len(explicit) > 1 and not is_mixed_rule,
+        f'body-cell alignment counts {dict(cell_jc)}' + (' (follows the mixed rule)' if is_mixed_rule else ''))
     colours = {b.get(q('color'), 'auto') for t in data_tables for b in t.iter()
                if b.getparent() is not None and b.getparent().tag in (q('tcBorders'), q('tblBorders'))
                and b.get(q('val')) not in ('nil', 'none')}
@@ -164,7 +170,8 @@ def audit(path):
         'caption': {'counts': {k: v for k, v in sides.items() if k != 'none'},
                     'uniform': len([s for s in sides if s != 'none']) == 1},
         'para': {'counts': dict(indents), 'uniform': len(indents) == 1},
-        'cell': {'counts': explicit, 'uniform': len(explicit) <= 1, 'majority': cell_major},
+        'cell': {'counts': explicit, 'uniform': len(explicit) <= 1 or is_mixed_rule,
+                 'majority': 'mixed' if is_mixed_rule else cell_major},
     }
     return {'file': path, 'kind': kind, 'text_width': textw, 'tables': len(tables),
             'checks': rows, 'choices': choices}

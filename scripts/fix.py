@@ -12,7 +12,7 @@ import argparse, collections, copy, re, zipfile
 
 from lxml import etree
 
-from docxlib import (NS, CODE_FONTS, q, text, style, is_heading, is_code, is_list, is_caption,
+from docxlib import (NS, CODE_FONTS, NUMERIC, q, text, style, is_heading, is_code, is_list, is_caption,
                      is_table_caption, is_layout_table, is_empty, text_width, body_start)
 
 PPR_ORDER = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr',
@@ -28,7 +28,6 @@ RPR_ORDER = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 's
 TBLPR_ORDER = ['tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblStyleRowBandSize', 'tblStyleColBandSize',
                'tblW', 'jc', 'tblCellSpacing', 'tblInd', 'tblBorders', 'shd', 'tblLayout', 'tblCellMar',
                'tblLook', 'tblCaption', 'tblDescription', 'tblPrChange']
-NUMERIC = re.compile(r'[\d\s.,%()+\-–—=<>≤≥/:±]*\d[\d\s.,%()+\-–—=<>≤≥/:±]*|[—–-]?')
 
 
 def get_or_make(parent, tag, order):
@@ -97,6 +96,17 @@ def set_runs(p, *, size, bold=None):
             set_attrs(get_or_make(rp, tag, RPR_ORDER), val=size)
 
 
+def grid_cells(tr):
+    """(first grid column, columns spanned, cell) for each cell in a row; merged cells span >1."""
+    gb = tr.find('w:trPr/w:gridBefore', NS)
+    col = int(gb.get(q('val'))) if gb is not None else 0
+    for tc in tr.findall('w:tc', NS):
+        gs = tc.find('w:tcPr/w:gridSpan', NS)
+        span = int(gs.get(q('val'))) if gs is not None else 1
+        yield col, span, tc
+        col += span
+
+
 def fit_width(tbl, textw):
     """Shrink columns to the text width, never below the longest word in a column."""
     tp = tbl.find('w:tblPr', NS)
@@ -106,12 +116,10 @@ def fit_width(tbl, textw):
         return
     floor = [0.0] * len(cols)
     for tr in tbl.findall('w:tr', NS):
-        tcs = tr.findall('w:tc', NS)
-        if len(tcs) != len(cols):
-            continue
-        for i, tc in enumerate(tcs):
-            words = text(tc).split() or ['']
-            floor[i] = max(floor[i], max(len(w) for w in words) * 125 + 260)
+        for start, span, tc in grid_cells(tr):
+            if span == 1 and start < len(cols):
+                words = text(tc).split() or ['']
+                floor[start] = max(floor[start], max(len(w) for w in words) * 125 + 260)
     floor = [min(f, o) for f, o in zip(floor, old)]
     spare = textw - sum(floor)
     extra = [o - f for o, f in zip(old, floor)]
@@ -119,12 +127,10 @@ def fit_width(tbl, textw):
     for c, w in zip(cols, new):
         c.set(q('w'), str(w))
     for tr in tbl.findall('w:tr', NS):
-        tcs = tr.findall('w:tc', NS)
-        if len(tcs) == len(cols):
-            for tc, w in zip(tcs, new):
-                tcw = tc.find('w:tcPr/w:tcW', NS)
-                if tcw is not None:
-                    set_attrs(tcw, w=w, type='dxa')
+        for start, span, tc in grid_cells(tr):
+            tcw = tc.find('w:tcPr/w:tcW', NS)
+            if tcw is not None:
+                set_attrs(tcw, w=sum(new[start:start + span]), type='dxa')
     set_attrs(get_or_make(tp, 'tblW', TBLPR_ORDER), w=sum(new), type='dxa')
 
 
