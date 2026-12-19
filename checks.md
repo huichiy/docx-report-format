@@ -4,19 +4,21 @@ What each `audit.py` row means, how `fix.py` treats it, and its exceptions. ❌ 
 
 - **Cover vs body.** The body starts at the first numbered heading (`Heading 1`, `Heading2`, …). A `Title` or `Subtitle` paragraph stays on the cover. Without any numbered heading, the body starts at the first paragraph of 200+ characters. `audit.py` prints where it decided the body starts. Apart from highlights, the cover is left alone.
 - **Code.** A paragraph whose visible text is mostly in a code font (Courier New, Consolas, Menlo, …) is R or console output. Its spaces line columns up and its shading marks the block, so every check and fix skips it. Blank lines inside a code block count as code: code font on the paragraph mark, or code on both sides. A body paragraph with one inline code run is still body text.
-- **Text check.** `verify.py` compares every paragraph's text, including tracked deletions and field codes, with whitespace collapsed and manual line breaks treated as paragraph breaks.
+- **Text check.** `verify.py` compares every paragraph's text, including tracked deletions, field codes and equations, with whitespace collapsed and manual line breaks treated as paragraph breaks. Pictures, symbols and footnote marks count as a character, so a space lost beside one shows up.
+- **Styles** are read by name from `styles.xml`, so Word in other languages (Chinese Word writes the id `1` for Heading 1 and `a5` for Caption) is read the same way.
+- **Out of scope.** Tables in headers, footers and text boxes, and paragraphs inside block content controls, are left as written.
 
-Origin: a 31-item list of format problems found while fixing a real group-assignment report (2026-12), merged with a common checklist for traces of pasted AI text (white backgrounds in eye-care mode, stray spaces, manual line breaks), then hardened against 18 edge-case documents.
+Origin: a 31-item list of format problems found while fixing a real group-assignment report (2026-12), merged with a common checklist for traces of pasted AI text (white backgrounds in eye-care mode, stray spaces, manual line breaks), then hardened against 18 edge-case documents and 31 more written by an independent tester.
 
 ## Tables
 
 | id | Checks | Fix |
 |---|---|---|
-| `table-overflow` | grid width > the text width of the table's own section (page width − left − right margin), so a table on a landscape page gets the landscape width | shrink columns, each keeping room for its longest word. When even the longest words do not fit, cut only the widest columns, down to a common cap, so narrow columns of short words keep their width |
-| `table-shading` | coloured cell fills (white and `auto` are fine) | remove fills |
-| `table-cell-align` | more than one explicit alignment in body cells. "Numbers centred, text left" counts as uniform (`mixed`) | direct: per `--cell` (`left` = everything left, `mixed` = header and numbers centred, text left); styled: untouched |
-| `table-borders` | more than one border colour (`auto` counts as black) | direct: one thin black border set on the table, its own cell borders removed |
-| `table-font-size` ⚠️ | more than one run size inside tables | direct: 10 pt, header row bold |
+| `table-overflow` | table width + left indent > the text width of the table's own section (page width − left − right margin), so a table on a landscape page gets the landscape width. The width is the widest of the grid, the table width (dxa, or pct of the text width) and any row's summed cell widths, since Word lays a table out from those even when the grid is stale. Tables inside a block content control count | shrink columns, each keeping room for its longest word. When even the longest words do not fit, cut only the widest columns, down to a common cap, so narrow columns of short words keep their width. Grid, cell and table widths are rewritten to agree. Styled: fitted to the text width minus the table's indent |
+| `table-shading` | coloured cell fills (white and `auto` are fine) | remove fills. White or near-white text that sat on a removed fill goes back to the default colour |
+| `table-cell-align` | more than one explicit alignment in body cells. "Numbers centred, text left" counts as uniform (`mixed`) | per `--cell` (`left` = everything left, `mixed` = header and numbers centred, text left). Styled: alignment only |
+| `table-borders` | more than one border colour (`auto` counts as black) | one thin black border set on the table, its own cell borders removed (styled: only when the colours are mixed) |
+| `table-font-size` ⚠️ | more than one run size inside tables | direct: 10 pt in the body's main font, header row bold. Italics and the indents of list items in cells are kept |
 | `layout-table-borders` | image-only layout tables (figures side by side) with visible borders | direct: borders set to none |
 
 Direct mode also centres every top-level table and keeps tables of ≤ 10 rows on one page. A table nested in a cell gets the same treatment, sized to its cell. Merged cells (`gridSpan`, `gridBefore`) keep the summed width of the columns they span.
@@ -26,13 +28,13 @@ Direct mode also centres every top-level table and keeps tables of ≤ 10 rows o
 | id | Checks | Fix |
 |---|---|---|
 | `caption-position` | table captions on both sides of their tables | move to `--caption`. A caption between two tables belongs below the first when the second has its own caption underneath. A caption with no table next to it stays where it is |
-| `caption-format` | direct: more than one (alignment, size, bold) signature; styled: more than two caption styles (table + figure) | direct: Arial 11 pt bold, centred, 12 pt gap on the table side |
+| `caption-format` | direct: more than one (alignment, size, bold) signature; styled: more than two caption styles (table + figure) | direct: the body's main font, 11 pt bold, centred, 12 pt gap on the table side |
 
 Captions are found either by style (`Caption`, `TableCaption`, …) or by text:
-- `Table 3.2:`, `Table 3.2.1:`, `Table 3:` and `Table D.1:` all match.
+- `Table 3.2:`, `Table 3.2.1:`, `Table 3:` and `Table D.1:` all match, as do `TABLE 3:`, `Tab. 3:` and `表 3：`.
 - `Table 4.1. Title`, with a period followed by a space, matches.
 - `Table 4.2 – Title`, with a dash, matches.
-- `Table 4.2 Title`, with no separator, matches only when it sits next to a table and does not end with a period.
+- `Table 4.2 Title`, with no separator, and a bare `Table 3` match only when they sit next to a table and do not end with a period.
 
 Some lines that look like captions are not:
 - `Table 2.1 lists…` in running text.
@@ -43,27 +45,29 @@ Some lines that look like captions are not:
 
 | id | Checks | Fix |
 |---|---|---|
-| `para-variants` | direct: more than one (alignment, left indent, first-line indent, after, line) signature; styled ⚠️: body paragraphs overriding their style | direct: justified, 1.5 lines, first line 1.27 cm + 6 pt after (`indent`) or no indent + 8 pt after (`block`); styled: only with `--clear-direct`. TOC entries keep their format |
-| `empty-paras` | paragraphs with nothing in them. A paragraph holding a bookmark, symbol, field, footnote or comment reference, tracked change, object, equation, page or section break, or a code blank line is not empty | direct: removed (after soft breaks are split); styled ⚠️: kept unless `--drop-empty` |
-| `list-indent` | more than one left indent across list items | direct: 1.27 cm hanging |
+| `para-variants` | direct: more than one (alignment, left indent, first-line indent, after, line) signature; styled ⚠️: body paragraphs overriding their style | direct: justified, 1.5 lines, first line 1.27 cm + 6 pt after (`indent`) or no indent + 8 pt after (`block`). A paragraph that keeps a manual break is left-aligned instead, since justify stretches the line before the break. Styled: only with `--clear-direct`. TOC entries keep their format |
+| `empty-paras` | paragraphs with nothing in them. A paragraph holding a bookmark (start or end), comment range, symbol, field, footnote or comment reference, tracked change, object, equation, page or section break, or a code blank line is not empty. Neither is the one paragraph Word needs between two tables (else they join into one) or after a table that ends the body | direct: removed (after soft breaks are split and captions moved); styled ⚠️: kept unless `--drop-empty`. A paragraph is added after a table that ends the body |
+| `list-indent` | more than one left indent among list items of the same level | direct: 1.27 cm per level, hanging |
 | `heading-overrides` | headings with their own spacing/alignment (styled ⚠️: may be deliberate, e.g. centred chapter titles) | direct: removed, headings follow their style |
 | `para-after-table` ⚠️ | body text glued to the table above | direct: 12 pt before |
-| `fonts` | more than one body font (code fonts excluded) | direct: odd fonts → the majority body font; styled: report (e.g. one pasted paragraph in a CJK font) |
+| `fonts` | direct: more than one body font (headings, captions and code fonts excluded); styled ⚠️: runs naming their own font among text that follows its style | direct: odd fonts → the majority body font, headings keep theirs; styled: report (e.g. one pasted paragraph in a CJK font) |
 
 ## Pasted-content traces
 
 | id | Checks | Fix |
 |---|---|---|
-| `soft-breaks` | manual line breaks (`^l`, the ↓ mark) in body paragraphs and table cells. Breaks inside a link, a field result or a list item are left alone and only reported (⚠️) | the rest are split into real paragraphs. A section break stays on the last piece, and empty pieces are not created |
+| `soft-breaks` | manual line breaks (`^l`, the ↓ mark) in body paragraphs and table cells. Breaks inside a link, a field result or a list item are left alone and only reported (⚠️). Lines inside a text box belong to the text box and are not counted | the rest are split into real paragraphs. A section break stays on the last piece, and empty pieces are not created |
 | `paragraph-shading` | fills on body paragraphs or runs (the white blocks that show in WPS/Word eye-care mode) | removed |
 | `highlight` | highlighted runs anywhere, cover included | removed |
-| `double-spaces` | runs of spaces between words, also across runs. Deleted text, field codes, tabs and breaks separate the spaces on either side | collapsed to one |
+| `double-spaces` | runs of spaces between words, also across runs. Deleted text, field codes, tabs, breaks, equations, pictures, symbols and footnote marks separate the spaces on either side | collapsed to one |
 | `edge-spaces` ⚠️ | spaces at the start or end of a paragraph | reported |
 | `connectors` ⚠️ | template connectors (Furthermore, Moreover, In conclusion, …); fails above 5 | reported only: rewriting is the authors' job |
 
 ## Safety
 
-- `fix.py` refuses to write over its own input.
+- `fix.py` refuses to write over its own input. It writes to a temporary file and renames it at the end, so a damaged source leaves no half-written output.
+- A missing file, a file that is not a .docx, or a missing output folder gives a one-line `error:` message.
+- Running `fix.py` again on its own output changes nothing.
 - `verify.py` exits 1 when the text changed, the XML fails validation, or rendering fails. It prints the validator's actual error lines.
 - Run properties are written in schema order, with tracked formatting changes (`rPrChange`) kept last.
 - Missing page size or margins fall back to A4 with 2.54 cm margins.

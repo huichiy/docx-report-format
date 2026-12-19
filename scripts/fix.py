@@ -9,13 +9,14 @@ styled: paragraphs use Word styles; fix tables only, and with --clear-direct str
         direct overrides on body paragraphs so they fall back to their style.
 out.docx must be a different file from in.docx.
 """
-import argparse, collections, copy, os, zipfile
+import argparse, collections, copy, os, re, zipfile
 
 from lxml import etree
 
-from docxlib import (NS, CODE_FONTS, NUMERIC, q, text, style, is_heading, is_code, is_list, is_caption,
-                     is_toc, is_table_caption, is_layout_table, is_empty, section_widths, text_width,
-                     body_start, soft_breaks, caption_target, has_drawing)
+from docxlib import (NS, M, CODE_FONTS, NUMERIC, BOUNDARIES, q, text, style, is_heading, is_code, is_list,
+                     is_caption, is_toc, is_table_caption, is_layout_table, is_empty, section_widths, text_width,
+                     body_start, soft_breaks, caption_target, has_drawing, twips, grid_width, table_width,
+                     table_indent, block_tables, open_docx, read_styles, fail, is_separator)
 
 PPR_ORDER = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr',
              'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap',
@@ -72,29 +73,33 @@ def remove(parent, tag):
 def set_para(p, *, jc, before, after, line, left=0, first=None, hanging=None, keep_next=None):
     pp = ppr(p)
     set_attrs(get_or_make(pp, 'spacing', PPR_ORDER), before=before, after=after, line=line, lineRule='auto')
-    ind = dict(left=left, right=0)
-    if hanging is not None:
-        ind['hanging'] = hanging
-    else:
-        ind['firstLine'] = first or 0
-    set_attrs(get_or_make(pp, 'ind', PPR_ORDER), **ind)
+    if left is not None:  # None keeps the paragraph's own indent (list items in cells)
+        ind = dict(left=left, right=0)
+        if hanging is not None:
+            ind['hanging'] = hanging
+        else:
+            ind['firstLine'] = first or 0
+        set_attrs(get_or_make(pp, 'ind', PPR_ORDER), **ind)
     set_attrs(get_or_make(pp, 'jc', PPR_ORDER), val=jc)
     if keep_next is not None:
         set_attrs(get_or_make(pp, 'keepNext', PPR_ORDER), val=1 if keep_next else 0)
 
 
-def set_runs(p, *, size, bold=None):
+def set_runs(p, *, size, font, bold=None):
     for r in p.iter(q('r')):
         rp = r.find('w:rPr', NS)
         if rp is None:
             rp = etree.Element(q('rPr'))
             r.insert(0, rp)
-        set_attrs(get_or_make(rp, 'rFonts', RPR_ORDER), ascii='Arial', hAnsi='Arial', cs='Arial', eastAsia='Arial')
+        if font:
+            rf = get_or_make(rp, 'rFonts', RPR_ORDER)
+            for attr in ('asciiTheme', 'hAnsiTheme', 'cstheme'):  # a theme font would win over the name
+                rf.attrib.pop(q(attr), None)
+            for attr in ('ascii', 'hAnsi', 'cs'):
+                rf.set(q(attr), font)
         if bold is not None:
             for tag in ('b', 'bCs'):
                 set_attrs(get_or_make(rp, tag, RPR_ORDER), val=1 if bold else 0)
-        for tag in ('i', 'iCs'):
-            remove(rp, tag)
         for tag in ('sz', 'szCs'):
             set_attrs(get_or_make(rp, tag, RPR_ORDER), val=size)
 
@@ -118,9 +123,19 @@ def fit_width(tbl, textw):
     """
     tp = tbl.find('w:tblPr', NS)
     cols = tbl.findall('w:tblGrid/w:gridCol', NS)
-    old = [float(c.get(q('w'))) for c in cols]
-    if not old or sum(old) <= textw:
+    if not cols or table_width(tbl, textw) <= textw:
         return
+    old = [twips(c) for c in cols]
+    # cell widths win over a stale grid: Word lays the table out from tcW / tblW
+    for tr in tbl.findall('w:tr', NS):
+        for start, span, tc in grid_cells(tr):
+            tcw = tc.find('w:tcPr/w:tcW', NS)
+            if span == 1 and start < len(cols) and tcw is not None and tcw.get(q('type')) in (None, 'dxa'):
+                old[start] = max(old[start], twips(tcw))
+    if not any(old):
+        old = [textw / len(cols)] * len(cols)
+    if sum(old) <= textw:
+        old = [o * table_width(tbl, textw) / sum(old) for o in old]
     floor = [0.0] * len(cols)
     for tr in tbl.findall('w:tr', NS):
         for start, span, tc in grid_cells(tr):
@@ -155,21 +170,87 @@ def own_cells(tbl):
     return [tc for tr in tbl.findall('w:tr', NS) for tc in tr.findall('w:tc', NS)]
 
 
-def fix_table(tbl, textw, cell_mode, mode, nested=False):
+def fix_table(tbl, textw, cell_mode, mode, nested=False, font=None):
     tp = tbl.find('w:tblPr', NS)
     if tp is None:
         tp = etree.Element(q('tblPr'))
         tbl.insert(0, tp)
     layout_only = is_layout_table(tbl)
-    fit_width(tbl, textw)
+    if mode == 'styled':
+        fit_width(tbl, textw - table_indent(tbl))
+    else:
+        fit_width(tbl, textw)
     for shd in list(tbl.iter(q('shd'))):
         if shd.get(q('fill'), 'auto').lower() not in ('auto', 'ffffff'):
-            shd.getparent().remove(shd)
+            holder = shd.getparent()
+            holder.remove(shd)
+            scope = holder.getparent() if holder.tag in (q('tcPr'), q('pPr'), q('rPr')) else tbl
+            for c in scope.iter(q('color')):  # light text was only readable on the fill
+                if is_light(c.get(q('val'))):
+                    c.getparent().remove(c)
     if mode == 'styled':
+        if mixed_borders(tbl):
+            set_borders(tbl, layout_only)
+        if cell_mode != 'keep' and not layout_only:
+            for ri, tr in enumerate(tbl.findall('w:tr', NS)):
+                for tc in tr.findall('w:tc', NS):
+                    for p in tc.findall('w:p', NS):
+                        if not is_code(p):
+                            set_attrs(get_or_make(ppr(p), 'jc', PPR_ORDER), val=cell_jc(cell_mode, ri, tc))
         return
     if not nested:
         set_attrs(get_or_make(tp, 'jc', TBLPR_ORDER), val='center')
         remove(tp, 'tblInd')
+    set_borders(tbl, layout_only)
+    for tc in own_cells(tbl):  # a table nested in a cell gets the same treatment, sized to the cell
+        for inner in tc.findall('w:tbl', NS):
+            tcw = tc.find('w:tcPr/w:tcW', NS)
+            inner_w = int(twips(tcw)) - 216 if tcw is not None and twips(tcw) else textw
+            fix_table(inner, inner_w, cell_mode, mode, nested=True, font=font)
+    if layout_only or cell_mode == 'keep':
+        return
+    rows = tbl.findall('w:tr', NS)
+    keep_together = len(rows) <= 10 and not nested
+    for ri, tr in enumerate(rows):
+        for tc in tr.findall('w:tc', NS):
+            jc = cell_jc(cell_mode, ri, tc)
+            for p in tc.findall('w:p', NS):
+                if is_code(p):
+                    continue
+                set_para(p, jc=jc, before=20, after=20, line=240, left=None if is_list(p) else 0,
+                         keep_next=keep_together and ri < len(rows) - 1)
+                set_runs(p, size=20, font=font, bold=True if ri == 0 else None)
+
+
+def cell_jc(cell_mode, ri, tc):
+    if cell_mode == 'left':
+        return 'left'
+    if ri == 0 or cell_mode == 'center' or NUMERIC.fullmatch(text(tc)):
+        return 'center'
+    return 'left'
+
+
+def is_light(val):
+    """White or near-white text colour (needs a dark fill behind it)."""
+    if not val or not re.fullmatch(r'[0-9A-Fa-f]{6}', val):
+        return False
+    r, g, b = (int(val[i:i + 2], 16) for i in (0, 2, 4))
+    return 0.299 * r + 0.587 * g + 0.114 * b > 200
+
+
+def mixed_borders(tbl):
+    colours = set()
+    for b in tbl.iter():
+        if b.getparent() is not None and b.getparent().tag in (q('tcBorders'), q('tblBorders')) \
+                and b.get(q('val')) not in ('nil', 'none'):
+            c = (b.get(q('color')) or 'auto').upper()
+            colours.add('000000' if c == 'AUTO' else c)
+    return len(colours) > 1
+
+
+def set_borders(tbl, layout_only):
+    """One thin black border on the table; its own cells' borders removed (nested tables keep theirs)."""
+    tp = tbl.find('w:tblPr', NS)
     borders = get_or_make(tp, 'tblBorders', TBLPR_ORDER)
     for child in list(borders):
         borders.remove(child)
@@ -183,29 +264,6 @@ def fix_table(tbl, textw, cell_mode, mode, nested=False):
         tcpr = tc.find('w:tcPr', NS)
         if tcpr is not None:
             remove(tcpr, 'tcBorders')
-    for tc in own_cells(tbl):  # a table nested in a cell gets the same treatment, sized to the cell
-        for inner in tc.findall('w:tbl', NS):
-            tcw = tc.find('w:tcPr/w:tcW', NS)
-            inner_w = int(float(tcw.get(q('w')))) - 216 if tcw is not None and tcw.get(q('w')) else textw
-            fix_table(inner, inner_w, cell_mode, mode, nested=True)
-    if layout_only or cell_mode == 'keep':
-        return
-    rows = tbl.findall('w:tr', NS)
-    keep_together = len(rows) <= 10 and not nested
-    for ri, tr in enumerate(rows):
-        for tc in tr.findall('w:tc', NS):
-            if cell_mode == 'left':
-                jc = 'left'
-            elif ri == 0 or cell_mode == 'center' or NUMERIC.fullmatch(text(tc)):
-                jc = 'center'
-            else:
-                jc = 'left'
-            for p in tc.findall('w:p', NS):
-                if is_code(p):
-                    continue
-                set_para(p, jc=jc, before=20, after=20, line=240,
-                         keep_next=keep_together and ri < len(rows) - 1)
-                set_runs(p, size=20, bold=True if ri == 0 else None)
 
 
 def make_run(rpr, children):
@@ -282,7 +340,7 @@ def split_soft_breaks(p):
 def collapse_spaces(p):
     """Collapse runs of spaces between words to one, also when the run spans several w:t."""
     seq, ts = [], []  # (w:t, index) per character; None at a boundary (tab, break, deleted or field text)
-    for el in p.iter(q('t'), q('tab'), q('br'), q('delText'), q('instrText')):
+    for el in p.iter(q('t'), '{%s}oMath' % M, *map(q, BOUNDARIES)):
         if el.tag == q('t'):
             ts.append(el)
             seq.extend((el, i) for i in range(len(el.text or '')))
@@ -343,9 +401,15 @@ def main():
         ap.error('--para applies to direct mode; use --clear-direct for styled documents')
     if os.path.exists(a.dst) and os.path.samefile(a.src, a.dst):
         ap.error('out.docx must be a new file; the original is never overwritten')
+    if not os.path.isdir(os.path.dirname(os.path.abspath(a.dst))):
+        fail(f'{os.path.dirname(os.path.abspath(a.dst))}: no such folder for out.docx')
 
-    zin = zipfile.ZipFile(a.src)
-    doc = etree.fromstring(zin.read('word/document.xml'))
+    zin = open_docx(a.src)
+    try:
+        doc = etree.fromstring(zin.read('word/document.xml'))
+    except (zipfile.BadZipFile, etree.XMLSyntaxError) as e:
+        fail(f'{a.src}: word/document.xml cannot be read ({e})')
+    read_styles(zin)
     body = doc.find('w:body', NS)
     widths = section_widths(body)
     textw = text_width(body)
@@ -353,11 +417,16 @@ def main():
     start = body_start(body)
     cover = set(kids[:start])
     region = kids[start:]
-    tables = [k for k in region if k.tag == q('tbl')]
+    tables = list(block_tables(region))
+    font_ps = [k for k in region if k.tag == q('p') and text(k) and not (
+        is_heading(k) or is_caption(k) or is_toc(k) or is_code(k))]
+    fonts = collections.Counter(f.get(q('ascii')) for p in font_ps for f in p.iter(q('rFonts'))
+                                if f.get(q('ascii')) and f.get(q('ascii')) not in CODE_FONTS)
+    main_font = fonts.most_common(1)[0][0] if fonts and a.mode == 'direct' else None
 
     # 1. tables, each fitted to its own section (the cover is left alone)
     for t in tables:
-        fix_table(t, widths.get(t, textw), a.cell, a.mode)
+        fix_table(t, widths.get(t, textw), a.cell, a.mode, font=main_font)
 
     # 2. pasted-content traces: highlights everywhere; fills, spaces and soft breaks in body and cells
     for hl in list(body.iter(q('highlight'))):
@@ -369,38 +438,37 @@ def main():
         for p in list(t.iter(q('p'))):
             tidy(p)
 
-    # 3. empty spacer paragraphs (after splitting, so empty pieces go too)
-    if a.drop_empty:
-        for k in list(body):
-            if k.tag == q('p') and k not in cover and is_empty(k):
-                body.remove(k)
-
-    # 3b. direct mode: odd fonts in body text (e.g. Arial Unicode MS) → the majority body font
-    if a.mode == 'direct':
-        body_ps = [k for k in body if k.tag == q('p') and k not in cover and text(k) and not is_code(k)]
-        fonts = collections.Counter(f.get(q('ascii')) for p in body_ps for f in p.iter(q('rFonts'))
-                                    if f.get(q('ascii')))
-        if fonts:
-            main_font = fonts.most_common(1)[0][0]
-            for p in body_ps:
-                for f in p.iter(q('rFonts')):
-                    if f.get(q('ascii')) not in (None, main_font) and f.get(q('ascii')) not in CODE_FONTS:
-                        for attr in ('ascii', 'hAnsi', 'cs'):
-                            f.set(q(attr), main_font)
+    # 3. direct mode: odd fonts in body text (e.g. Arial Unicode MS) → the majority body font.
+    # Headings and captions keep theirs.
+    if main_font:
+        for p in font_ps:
+            for f in p.iter(q('rFonts')):
+                if f.get(q('ascii')) not in (None, main_font) and f.get(q('ascii')) not in CODE_FONTS:
+                    for attr in ('ascii', 'hAnsi', 'cs'):
+                        f.set(q(attr), main_font)
 
     # 4. table captions on the chosen side
     if a.caption != 'keep':
         caps = [k for k in body if k.tag == q('p') and k not in cover and is_table_caption(k)]
         for cap, (tbl, side) in [(c, caption_target(c)) for c in caps]:
-            if tbl is None or side == a.caption:
+            if tbl is None:
                 continue
-            body.remove(cap)
-            if a.caption == 'above':
-                tbl.addprevious(cap)
-            else:
-                tbl.addnext(cap)
+            if side != a.caption:
+                body.remove(cap)
+                if a.caption == 'above':
+                    tbl.addprevious(cap)
+                else:
+                    tbl.addnext(cap)
+            if a.caption == 'below':  # the last row stays on the caption's page
                 for cell_p in tbl.findall('w:tr', NS)[-1].iter(q('p')):
                     set_attrs(get_or_make(ppr(cell_p), 'keepNext', PPR_ORDER), val=1)
+
+    # 4b. empty spacer paragraphs (after splitting and caption moves, so empty pieces go too). One stays between two
+    # tables, or Word joins them into one table.
+    if a.drop_empty:
+        for k in list(body):
+            if k.tag == q('p') and k not in cover and is_empty(k) and not is_separator(k):
+                body.remove(k)
 
     # 5. paragraph formatting (body only: cover, TOC and code keep theirs)
     for p in list(body):
@@ -422,27 +490,44 @@ def main():
             continue
         if is_caption(p):
             nxt = p.getnext()
-            above = t.startswith('Table') and a.caption != 'below' and nxt is not None and nxt.tag == q('tbl')
+            above = is_table_caption(p) and a.caption != 'below' and nxt is not None and nxt.tag == q('tbl')
             set_para(p, jc='center', before=240 if above else 120, after=120 if above else 240,
                      line=240, keep_next=above)
-            set_runs(p, size=22, bold=True)
+            set_runs(p, size=22, font=main_font, bold=True)
             continue
         if not t or a.para == 'keep':
             continue
         prev = p.getprevious()
         before = 240 if prev is not None and prev.tag == q('tbl') else 0
+        # justify stretches the line before a manual break, so a paragraph that keeps one is left-aligned
+        jc = 'left' if any(soft_breaks(p)) else 'both'
         if is_list(p):
-            set_para(p, jc='both', before=before, after=60, line=360, left=720, hanging=360)
+            lvl = p.find('w:pPr/w:numPr/w:ilvl', NS)
+            depth = int(lvl.get(q('val'), 0)) if lvl is not None and str(lvl.get(q('val'))).isdigit() else 0
+            set_para(p, jc=jc, before=before, after=60, line=360, left=720 * (depth + 1), hanging=360)
         else:
-            set_para(p, jc='both', before=before, after=120 if a.para == 'indent' else 160, line=360,
+            set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360,
                      first=720 if a.para == 'indent' else 0)
 
+    # Word needs a paragraph after a table that ends the body
+    last = body[-2] if len(body) > 1 and body[-1].tag == q('sectPr') else (body[-1] if len(body) else None)
+    if last is not None and last.tag == q('tbl'):
+        last.addnext(etree.Element(q('p')))
+
+    # write to a temp file first: a damaged member in the source leaves no half-written out.docx
     out = etree.tostring(doc, xml_declaration=True, encoding='UTF-8', standalone=True)
-    with zipfile.ZipFile(a.dst, 'w', zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            if item.filename.endswith('/'):
-                continue
-            zout.writestr(item, out if item.filename == 'word/document.xml' else zin.read(item.filename))
+    tmp = a.dst + '.part'
+    try:
+        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                if item.filename.endswith('/'):
+                    continue
+                zout.writestr(item, out if item.filename == 'word/document.xml' else zin.read(item.filename))
+    except (zipfile.BadZipFile, OSError) as e:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        fail(f'{a.src}: cannot copy the archive ({e}); nothing was written')
+    os.replace(tmp, a.dst)
 
 
 if __name__ == '__main__':

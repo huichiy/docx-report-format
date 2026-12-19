@@ -64,6 +64,13 @@ The scripts have been run against these documents:
   - over-long words in narrow columns
   - missing page setup
   - a Title-styled cover
+- 31 documents written by an independent tester:
+  - vertically merged cells, pct and stale table widths, tables in content controls
+  - multi-level lists, equations, footnotes, comments, pictures in cells
+  - Chinese Word styles and `表` captions, right-to-left text
+  - files saved by LibreOffice, a 204-page document
+  - white header text on a coloured fill, adjacent tables
+  - damaged, truncated and non-.docx files
 
 ## Boundaries
 

@@ -8,7 +8,8 @@ import argparse, collections, json, re, sys
 
 from docxlib import (NS, CODE_FONTS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
                      is_table_caption, is_layout_table, is_empty, is_toc, section_widths, text_width,
-                     body_start, table_width, doc_kind, soft_breaks, caption_target, text_segments)
+                     body_start, table_width, table_indent, block_tables, doc_kind, soft_breaks, caption_target,
+                     text_segments, is_separator)
 
 CONNECTORS = ['Furthermore', 'Moreover', 'In addition', 'Additionally', 'Overall', 'In conclusion',
               'It is worth noting', 'Notably', 'Firstly', 'Secondly', 'Lastly', 'However']
@@ -49,7 +50,7 @@ def audit(path):
     kids = list(body)
     start = body_start(body)
     region = kids[start:]
-    tables = [k for k in region if k.tag == q('tbl')]
+    tables = list(block_tables(region))
     data_tables = [t for t in tables if not is_layout_table(t)]
     paras = [k for k in region if k.tag == q('p')]
     all_paras = [p for p in body.iter(q('p'))]
@@ -61,7 +62,9 @@ def audit(path):
         rows.append({'id': cid, 'status': ('warn' if warn else 'fail') if bad else 'ok', 'detail': detail})
 
     # tables (each against the text width of its own section)
-    over = [f'{round(table_width(t))}>{widths.get(t, textw)}' for t in tables if table_width(t) > widths.get(t, textw) + 5]
+    def right_edge(t):
+        return table_width(t, widths.get(t, textw)) + table_indent(t)
+    over = [f'{round(right_edge(t))}>{widths.get(t, textw)}' for t in tables if right_edge(t) > widths.get(t, textw) + 5]
     add('table-overflow', over, f'{len(over)}/{len(tables)} tables wider than their section text width' + (f': {over[:5]}' if over else ''))
     shaded = sum(1 for t in data_tables if any(s.get(q('fill'), 'auto').lower() not in ('auto', 'ffffff')
                                                for s in t.iter(q('shd'))))
@@ -110,13 +113,20 @@ def audit(path):
         overrides = sum(1 for p in body_paras if p.find('w:pPr/w:ind', NS) is not None
                         or p.find('w:pPr/w:spacing', NS) is not None or p.find('w:pPr/w:jc', NS) is not None)
         add('para-variants', overrides, f'{overrides}/{len(body_paras)} body paragraphs override their style', warn=True)
-    else:
-        variants = collections.Counter(ppr_sig(p) for p in body_paras)
+    else:  # a paragraph that keeps a manual break is left-aligned on purpose (see fix.py)
+        variants = collections.Counter(ppr_sig(p) for p in body_paras if not any(soft_breaks(p)))
         add('para-variants', len(variants) > 1, f'{len(variants)} body formats (jc, left, firstLine, after, line): {variants.most_common(4)}')
-    empties = sum(1 for p in paras if is_empty(p))
+    empties = sum(1 for p in paras if is_empty(p) and not is_separator(p))
     add('empty-paras', empties, f'{empties} empty paragraphs in the body', warn=kind == 'styled')
-    lists = collections.Counter(ppr_sig(p)[1] for p in paras if is_list(p) and text(p))
-    add('list-indent', kind == 'direct' and len(lists) > 1, f'list left indents {dict(lists)}')
+    def level(p):
+        lv = p.find('w:pPr/w:numPr/w:ilvl', NS)
+        return lv.get(q('val')) if lv is not None else '0'
+    lists = collections.defaultdict(collections.Counter)  # nesting level → left indents
+    for p in paras:
+        if is_list(p) and text(p):
+            lists[level(p)][ppr_sig(p)[1]] += 1
+    add('list-indent', kind == 'direct' and any(len(c) > 1 for c in lists.values()),
+        f'list left indents per level {({k: dict(v) for k, v in sorted(lists.items())})}')
     heads = sum(1 for p in paras if is_heading(p) and (p.find('w:pPr/w:spacing', NS) is not None
                                                       or p.find('w:pPr/w:jc', NS) is not None))
     add('heading-overrides', heads, f'{heads} headings with direct spacing/alignment', warn=kind == 'styled')
@@ -124,12 +134,26 @@ def audit(path):
                 and (p.find('w:pPr/w:spacing', NS) is None
                      or p.find('w:pPr/w:spacing', NS).get(q('before')) in (None, '0')))
     add('para-after-table', kind == 'direct' and tight, f'{tight} paragraphs sit directly under a table with no space', warn=True)
-    fonts = collections.Counter(f.get(q('ascii')) for p in body_paras for f in p.iter(q('rFonts'))
-                                if f.get(q('ascii')) and f.get(q('ascii')) not in CODE_FONTS)
-    add('fonts', len(fonts) > 1, f'body fonts {dict(fonts)}')
+    font_ps = [p for p in paras if text(p) and not (is_heading(p) or is_caption(p) or is_toc(p) or is_code(p))]
+    fonts = collections.Counter()
+    for p in font_ps:
+        for r in p.iter(q('r')):
+            if not ''.join(t.text or '' for t in r.findall('w:t', NS)).strip():
+                continue
+            f = r.find('w:rPr/w:rFonts', NS)
+            name = f.get(q('ascii')) if f is not None else None
+            if name in CODE_FONTS:
+                continue
+            fonts[name or 'style'] += 1
+    if kind == 'styled':  # text follows its style; a run naming its own font is pasted in
+        odd = {k: v for k, v in fonts.items() if k != 'style'}
+        add('fonts', odd, f'runs with their own font {odd} among {fonts.get("style", 0)} following the style', warn=True)
+    else:
+        named = {k: v for k, v in fonts.items() if k != 'style'}
+        add('fonts', len(named) > 1, f'body fonts {named}')
 
     # pasted-content traces (body paragraphs and table cells; code is left as written)
-    region_set, table_set = set(region), set(tables)
+    region_set, table_set = set(region) | {t for t in tables}, set(tables)
     scope = [p for p in all_paras if p in region_set or any(a in table_set for a in p.iterancestors(q('tbl')))]
     scope = [p for p in scope if not is_code(p)]
     fixable = [text(p)[:50] for p in scope if soft_breaks(p)[0]]
