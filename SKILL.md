@@ -5,7 +5,7 @@ description: Audit and fix the formatting of a report .docx — tables past the 
 
 # docx report format
 
-Every fix is **format-only**: the text of the report stays identical, which `verify.py` proves. Scripts live in this skill's `scripts/` folder; run them with plain `python3` (lxml must be importable). Report to the user in their language.
+Every fix is **format-only**: the text of the report stays identical, which `verify.py` proves. Scripts live in this skill's `scripts/` folder; run them with plain `python3` (on Windows: `py`, with `PYTHONUTF8=1` set so the ✅ marks print). lxml must be importable. Report to the user in their language.
 
 ## Steps
 

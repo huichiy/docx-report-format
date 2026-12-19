@@ -32,10 +32,10 @@ _STYLE_NAMES = {}  # styleId → canonical style name, filled by load() / read_s
 
 def soffice_pdf(src, outdir):
     """Convert to PDF with a private LibreOffice profile, so runs side by side do not collide."""
-    import shutil, subprocess, tempfile
+    import pathlib, shutil, subprocess, tempfile
     profile = tempfile.mkdtemp(prefix='lo-profile-')
-    try:
-        return subprocess.run(['soffice', f'-env:UserInstallation=file://{profile}', '--headless',
+    try:  # as_uri: file:///private/… on macOS, file:///C:/Users/… on Windows
+        return subprocess.run(['soffice', f'-env:UserInstallation={pathlib.Path(profile).as_uri()}', '--headless',
                                '--convert-to', 'pdf', '--outdir', outdir, src], capture_output=True, text=True)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
