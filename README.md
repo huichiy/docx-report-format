@@ -1,0 +1,56 @@
+# docx-report-format
+
+A [Claude Code](https://claude.com/claude-code) skill that audits and fixes the **formatting** of a report `.docx` — and proves it left the **text** alone.
+
+It was built while fixing a university group report exported from Google Docs: tables ran past the margin, header rows were shaded blue, captions sat above some tables and below others, and nine different paragraph formats were mixed together. The same scripts also catch the usual traces of pasted AI text: white backgrounds that show up in eye-care mode, manual line breaks, stray spaces and highlights.
+
+## What it does
+
+1. **Audit** (read-only): 20 checks across tables, captions, paragraphs and pasted-content traces. See [`checks.md`](checks.md).
+2. **Decide**: when the document already does something one way throughout, it keeps that. Where the document is mixed, it falls back to the defaults (caption below the table, 1.27 cm first-line indent, left-aligned cells).
+3. **Fix**: writes a **new** file and leaves the original untouched.
+4. **Verify**: checks that every paragraph's text is unchanged, validates the XML, re-audits the result, renders it to PDF and makes a contact sheet of every page.
+
+It tells two kinds of document apart:
+
+- **direct**: every paragraph carries its own formatting, typical of Google Docs exports. The skill rewrites the formatting of each paragraph.
+- **styled**: the document uses Word styles (`BodyText`, `Caption`, SEQ fields, a TOC). The skill fixes only the tables and leaves paragraph formatting to the styles.
+
+## Install
+
+```bash
+git clone https://github.com/huichiy/docx-report-format ~/.claude/skills/docx-report-format
+```
+
+Requirements:
+
+- Python 3 with `lxml`
+- LibreOffice (`soffice`)
+- Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`)
+- ImageMagick 7 (`magick`)
+
+If Anthropic's `docx` skill is installed, `verify.py` also runs its `validate.py`; without it, that step is skipped.
+
+## Use
+
+Claude Code picks the skill up on its own after it creates or edits a `.docx`, or when you complain about the formatting. You can also run the scripts directly:
+
+```bash
+cd ~/.claude/skills/docx-report-format/scripts
+python3 audit.py report.docx                       # add --json for machine output
+python3 fix.py report.docx "report formatted.docx" --mode direct \
+        --caption below --para indent --cell left  # styled docs: --mode styled, no --para
+python3 verify.py report.docx "report formatted.docx" --out-dir /tmp/verify
+python3 preview.py report.docx --find "Table 3.2:" --out compare.png \
+        --variant "A=--mode direct --caption above" --variant "B=--mode direct --caption below"
+```
+
+## Boundaries
+
+- Only formatting changes. The text stays the same, and `verify.py` fails if any paragraph's text differs.
+- Writing signals, such as template connectors ("Furthermore", "In conclusion"), are reported but never rewritten.
+- Document properties (author, edit time, version history) are not touched.
+
+## License
+
+MIT
