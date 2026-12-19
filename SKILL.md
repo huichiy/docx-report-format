@@ -9,7 +9,7 @@ Every fix is **format-only**: the text of the report stays identical, which `ver
 
 ## Steps
 
-1. **Locate.** Find the .docx path. Check Word has released it: `lsof "<file>"` prints nothing (a leftover `~$` lock file alone does not mean it is open). Note whether it is a **master** the user keeps editing in Word (a thesis, a long-running report). *Done when* the path is known, the file is free, and you know whether it is a master.
+1. **Locate.** Find the .docx path. Check Word has released it: on macOS or Linux `lsof "<file>"` prints nothing; on Windows the PowerShell line `[IO.File]::Open("<file>", 'Open', 'ReadWrite', 'None').Close()` runs without a "being used by another process" error. A leftover `~$` lock file alone does not mean it is open. Note whether it is a **master** the user keeps editing in Word (a thesis, a long-running report). *Done when* the path is known, the file is free, and you know whether it is a master.
 
 2. **Audit.** `python3 scripts/audit.py "<file>"`. It prints `kind` (`direct` = every paragraph formatted by hand, typical of Google Docs exports; `styled` = Word styles), one row per check, and the current **choices** with `uniform=True/False`. [`checks.md`](checks.md) explains each check id and its exceptions. *Done when* every row has a status and you have noted the three choices.
 
