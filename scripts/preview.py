@@ -1,12 +1,14 @@
 """Render one page as 'current / A / B' side by side so the user can pick a format option.
 
-usage: python3 preview.py in.docx --find "Table 3.2:" --out compare.png \
+usage: python3 preview.py in.docx --find "3.3 Data Cleaning" --out compare.png \
            --variant "A：标题在上=--mode direct --caption above" \
            --variant "B：标题在下=--mode direct --caption below"
 Each variant is "label=fix.py arguments". The page shown is the first page whose text
-contains --find, located separately in every rendering.
+contains --find, located separately in every rendering. Point --find at a heading or
+sentence just before the area, not at a caption: a caption a variant moves would
+land on a different page.
 """
-import argparse, os, shlex, subprocess, sys, tempfile
+import argparse, os, shlex, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONTS = ['/System/Library/Fonts/Hiragino Sans GB.ttc', '/System/Library/Fonts/PingFang.ttc',
@@ -55,6 +57,7 @@ def main():
         pdf = os.path.join(work, os.path.splitext(os.path.basename(d))[0] + '.pdf')
         panels.append(panel(pdf, a.find, label, work, f'p{i}.png'))
     subprocess.run(['magick', *panels, '+append', a.out], check=True)
+    shutil.rmtree(work, ignore_errors=True)
     print(a.out)
 
 

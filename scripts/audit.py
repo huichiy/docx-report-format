@@ -6,9 +6,9 @@ choices (caption side, paragraph indent, cell alignment) with whether each is un
 """
 import argparse, collections, json, re, sys
 
-from docxlib import (NS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
-                     is_table_caption, is_layout_table, is_empty, text_width, body_start,
-                     table_width, doc_kind, has_drawing)
+from docxlib import (NS, CODE_FONTS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
+                     is_table_caption, is_layout_table, is_empty, is_toc, section_widths, text_width,
+                     body_start, table_width, doc_kind, soft_breaks, caption_target, text_segments)
 
 CONNECTORS = ['Furthermore', 'Moreover', 'In addition', 'Additionally', 'Overall', 'In conclusion',
               'It is worth noting', 'Notably', 'Firstly', 'Secondly', 'Lastly', 'However']
@@ -35,29 +35,9 @@ def run_sig(p):
     return tuple(sorted(map(str, sizes))), tuple(sorted(bold))
 
 
-def caption_side(cap):
-    def neighbour(step):
-        el = cap.getnext() if step > 0 else cap.getprevious()
-        while el is not None and el.tag == q('p') and is_empty(el):
-            el = el.getnext() if step > 0 else el.getprevious()
-        return el
-    nxt, prv = neighbour(1), neighbour(-1)
-    next_is_tbl = nxt is not None and nxt.tag == q('tbl') and not is_layout_table(nxt)
-    prev_is_tbl = prv is not None and prv.tag == q('tbl') and not is_layout_table(prv)
-    if next_is_tbl and prev_is_tbl:
-        # caption between two tables: it belongs below the first one when the second
-        # table carries its own caption underneath
-        after = nxt.getnext()
-        while after is not None and after.tag == q('p') and is_empty(after):
-            after = after.getnext()
-        if after is not None and after.tag == q('p') and is_table_caption(after):
-            return 'below', prv
-        return 'above', nxt
-    if next_is_tbl:
-        return 'above', nxt
-    if prev_is_tbl:
-        return 'below', prv
-    return 'none', None
+def border_colour(b):
+    c = (b.get(q('color')) or 'auto').upper()
+    return '000000' if c == 'AUTO' else c  # 'auto' renders black
 
 
 def audit(path):
@@ -65,21 +45,24 @@ def audit(path):
     body = doc.find('w:body', NS)
     kind = doc_kind(body)
     textw = text_width(body)
+    widths = section_widths(body)
     kids = list(body)
-    region = kids[body_start(body):]
+    start = body_start(body)
+    region = kids[start:]
     tables = [k for k in region if k.tag == q('tbl')]
     data_tables = [t for t in tables if not is_layout_table(t)]
     paras = [k for k in region if k.tag == q('p')]
+    all_paras = [p for p in body.iter(q('p'))]
     body_paras = [p for p in paras if text(p) and not is_heading(p) and not is_caption(p)
-                  and not is_code(p) and not is_list(p)]
+                  and not is_code(p) and not is_list(p) and not is_toc(p)]
     rows = []
 
     def add(cid, bad, detail, warn=False):
         rows.append({'id': cid, 'status': ('warn' if warn else 'fail') if bad else 'ok', 'detail': detail})
 
-    # tables
-    over = [f'{round(table_width(t))}>{textw}' for t in tables if table_width(t) > textw + 5]
-    add('table-overflow', over, f'{len(over)}/{len(tables)} tables wider than text width {textw} twips' + (f': {over[:5]}' if over else ''))
+    # tables (each against the text width of its own section)
+    over = [f'{round(table_width(t))}>{widths.get(t, textw)}' for t in tables if table_width(t) > widths.get(t, textw) + 5]
+    add('table-overflow', over, f'{len(over)}/{len(tables)} tables wider than their section text width' + (f': {over[:5]}' if over else ''))
     shaded = sum(1 for t in data_tables if any(s.get(q('fill'), 'auto').lower() not in ('auto', 'ffffff')
                                                for s in t.iter(q('shd'))))
     add('table-shading', shaded, f'{shaded} tables with coloured fills')
@@ -98,10 +81,10 @@ def audit(path):
     is_mixed_rule = len(explicit) > 1 and follows_mixed
     add('table-cell-align', len(explicit) > 1 and not is_mixed_rule,
         f'body-cell alignment counts {dict(cell_jc)}' + (' (follows the mixed rule)' if is_mixed_rule else ''))
-    colours = {b.get(q('color'), 'auto') for t in data_tables for b in t.iter()
+    colours = {border_colour(b) for t in data_tables for b in t.iter()
                if b.getparent() is not None and b.getparent().tag in (q('tcBorders'), q('tblBorders'))
                and b.get(q('val')) not in ('nil', 'none')}
-    add('table-borders', len(colours) > 1, f'border colours {sorted(colours)}')
+    add('table-borders', len(colours) > 1, f'border colours {sorted(colours)} (auto = 000000)')
     sizes = collections.Counter(s.get(q('val')) for t in data_tables for s in t.iter(q('sz'))
                                 if s.getparent().tag == q('rPr'))
     add('table-font-size', len(sizes) > 1, f'table run sizes (half-points) {dict(sizes)}', warn=True)
@@ -112,15 +95,15 @@ def audit(path):
 
     # captions
     caps = [p for p in paras if is_table_caption(p)]
-    sides = collections.Counter(caption_side(c)[0] for c in caps)
-    add('caption-position', len([s for s in sides if s != 'none']) > 1,
-        f'table captions {dict(sides)}')
+    sides = collections.Counter(caption_target(c)[1] for c in caps)
+    add('caption-position', len([s for s in sides if s != 'none']) > 1, f'table captions {dict(sides)}')
     all_caps = [p for p in paras if is_caption(p)]
     if kind == 'styled':
         sigs = collections.Counter(style(p) for p in all_caps)
     else:
         sigs = collections.Counter((ppr_sig(p)[0],) + run_sig(p) for p in all_caps)
-    add('caption-format', len(sigs) > (2 if kind == 'styled' else 1), f'{len(sigs)} caption formats {dict(sigs) if kind == "styled" else ""}')
+    add('caption-format', len(sigs) > (2 if kind == 'styled' else 1),
+        f'{len(sigs)} caption formats {dict(sigs) if kind == "styled" else ""}')
 
     # paragraphs
     if kind == 'styled':
@@ -131,30 +114,39 @@ def audit(path):
         variants = collections.Counter(ppr_sig(p) for p in body_paras)
         add('para-variants', len(variants) > 1, f'{len(variants)} body formats (jc, left, firstLine, after, line): {variants.most_common(4)}')
     empties = sum(1 for p in paras if is_empty(p))
-    add('empty-paras', empties, f'{empties} empty paragraphs after the first heading', warn=kind == 'styled')
+    add('empty-paras', empties, f'{empties} empty paragraphs in the body', warn=kind == 'styled')
     lists = collections.Counter(ppr_sig(p)[1] for p in paras if is_list(p) and text(p))
     add('list-indent', kind == 'direct' and len(lists) > 1, f'list left indents {dict(lists)}')
     heads = sum(1 for p in paras if is_heading(p) and (p.find('w:pPr/w:spacing', NS) is not None
                                                       or p.find('w:pPr/w:jc', NS) is not None))
     add('heading-overrides', heads, f'{heads} headings with direct spacing/alignment', warn=kind == 'styled')
     tight = sum(1 for p in body_paras if p.getprevious() is not None and p.getprevious().tag == q('tbl')
-                and (ppr_sig(p)[3] is not None) and (p.find('w:pPr/w:spacing', NS) is None
-                or p.find('w:pPr/w:spacing', NS).get(q('before')) in (None, '0')))
+                and (p.find('w:pPr/w:spacing', NS) is None
+                     or p.find('w:pPr/w:spacing', NS).get(q('before')) in (None, '0')))
     add('para-after-table', kind == 'direct' and tight, f'{tight} paragraphs sit directly under a table with no space', warn=True)
-    fonts = collections.Counter(f.get(q('ascii')) for p in body_paras for f in p.iter(q('rFonts')) if f.get(q('ascii')))
+    fonts = collections.Counter(f.get(q('ascii')) for p in body_paras for f in p.iter(q('rFonts'))
+                                if f.get(q('ascii')) and f.get(q('ascii')) not in CODE_FONTS)
     add('fonts', len(fonts) > 1, f'body fonts {dict(fonts)}')
 
-    # pasted-content traces
-    soft = [text(p)[:50] for p in region for p in ([p] if p.tag == q('p') else p.iter(q('p')))
-            if any(b.get(q('type')) in (None, 'textWrapping') for b in p.iter(q('br'))) and not is_code(p)]
-    add('soft-breaks', soft, f'{len(soft)} paragraphs with manual line breaks' + (f': {soft[:3]}' if soft else ''))
-    fills = sum(1 for p in paras for s in p.iter(q('shd')) if s.get(q('fill'), 'auto').lower() not in ('auto',))
-    add('paragraph-shading', fills, f'{fills} paragraph/run fills outside tables (white background shows in eye-care mode)')
+    # pasted-content traces (body paragraphs and table cells; code is left as written)
+    region_set, table_set = set(region), set(tables)
+    scope = [p for p in all_paras if p in region_set or any(a in table_set for a in p.iterancestors(q('tbl')))]
+    scope = [p for p in scope if not is_code(p)]
+    fixable = [text(p)[:50] for p in scope if soft_breaks(p)[0]]
+    kept = [text(p)[:50] for p in scope if soft_breaks(p)[1] and not soft_breaks(p)[0]]
+    add('soft-breaks', fixable or kept, f'{len(fixable)} paragraphs with manual line breaks' + (f': {fixable[:3]}' if fixable else '')
+        + (f'; {len(kept)} left in links, fields or list items' if kept else ''), warn=not fixable)
+    fills = sum(1 for p in paras if not is_code(p) for s in p.iter(q('shd'))
+                if s.get(q('fill'), 'auto').lower() != 'auto')
+    add('paragraph-shading', fills, f'{fills} paragraph/run fills outside tables and code (white background shows in eye-care mode)')
     hl = sum(1 for _ in body.iter(q('highlight')))
     add('highlight', hl, f'{hl} highlighted runs (whole document, cover included)')
-    doubles = [text(p)[:50] for p in body_paras + [p for p in paras if is_list(p)] if re.search(r'\S {2,}\S', ''.join(p.itertext()))]
+    doubles = [text(p)[:50] for p in body_paras + [p for p in paras if is_list(p)]
+               if any(re.search(r'\S {2,}\S', s) for s in text_segments(p))]
     add('double-spaces', doubles, f'{len(doubles)} body paragraphs with runs of spaces' + (f': {doubles[:3]}' if doubles else ''))
-    edges = sum(1 for p in body_paras if ''.join(p.itertext()) != ''.join(p.itertext()).strip())
+    def raw(p):
+        return ''.join(t.text or '' for t in p.iter(q('t')))
+    edges = sum(1 for p in body_paras if raw(p) != raw(p).strip())
     add('edge-spaces', edges, f'{edges} body paragraphs with leading/trailing spaces', warn=True)
 
     # writing signals: report only
@@ -173,7 +165,9 @@ def audit(path):
         'cell': {'counts': explicit, 'uniform': len(explicit) <= 1 or is_mixed_rule,
                  'majority': 'mixed' if is_mixed_rule else cell_major},
     }
+    first = kids[start] if kids else None
     return {'file': path, 'kind': kind, 'text_width': textw, 'tables': len(tables),
+            'body_starts_at': (text(first)[:60] if first is not None else '') or '(element %d)' % start,
             'checks': rows, 'choices': choices}
 
 
@@ -185,7 +179,8 @@ def main():
     if a.json:
         json.dump(r, sys.stdout, ensure_ascii=False, indent=1); print(); return
     mark = {'ok': '✅', 'fail': '❌', 'warn': '⚠️'}
-    print(f"{r['file']}\nkind={r['kind']}  text width={r['text_width']} twips  tables={r['tables']}\n")
+    print(f"{r['file']}\nkind={r['kind']}  text width={r['text_width']} twips  tables={r['tables']}"
+          f"\nbody starts at: {r['body_starts_at']!r} (everything above is treated as the cover)\n")
     for i, c in enumerate(r['checks'], 1):
         print(f"{i:2d} {mark[c['status']]} {c['id']:20s} {c['detail']}")
     print('\nchoices (uniform → follow the file):')

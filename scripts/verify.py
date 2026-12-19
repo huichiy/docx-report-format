@@ -6,7 +6,7 @@ Writes fixed.pdf next to fixed.docx and a page contact sheet (pages.png) into DI
 """
 import argparse, collections, glob, os, subprocess, sys, tempfile
 
-from docxlib import NS, q, load, soft_break_texts
+from docxlib import q, load, visible_texts
 from audit import audit
 
 
@@ -14,7 +14,7 @@ def paragraphs(path):
     _, doc = load(path)
     out = collections.Counter()
     for p in doc.iter(q('p')):
-        for s in soft_break_texts(p):
+        for s in visible_texts(p):
             out[s] += 1
     return out
 
@@ -27,7 +27,7 @@ def main():
 
     before, after = paragraphs(a.original), paragraphs(a.fixed)
     if before == after:
-        print(f'text     ✅ {sum(after.values())} paragraphs, same text (whitespace collapsed, line breaks split)')
+        print(f'text     ✅ {sum(after.values())} paragraphs, same text incl. tracked deletions and field codes (whitespace collapsed, line breaks split)')
     else:
         ok = False
         print('text     ❌ changed')
@@ -47,7 +47,12 @@ def main():
                            capture_output=True, text=True)
         passed = r.returncode == 0 and 'PASSED' in r.stdout
         ok &= passed
-        print(f"validate {'✅' if passed else '❌'} {(r.stdout.strip().splitlines() or ['(no output)'])[-1]}")
+        lines = (r.stdout + r.stderr).strip().splitlines() or ['(no output)']
+        print(f"validate {'✅' if passed else '❌'} {lines[-1]}")
+        if not passed:
+            errors = [l for l in lines if any(w in l for w in ('rror', 'not expected', 'not a valid', 'FAIL', 'Element'))]
+            for l in (errors or lines)[:8]:
+                print('   ', l.strip()[:160])
     else:
         print('validate ⚠️ skipped: docx skill validate.py not found')
 
