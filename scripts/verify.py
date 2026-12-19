@@ -2,11 +2,12 @@
 
 usage: python3 verify.py original.docx fixed.docx [--out-dir DIR]
 Writes fixed.pdf next to fixed.docx and a page contact sheet (pages.png) into DIR
-(default: a new temp dir). Exit 1 when the text changed or validation failed.
+(default: a new temp dir). Exit 1 when the text changed, validation failed, the audit still has
+failing checks, or rendering failed.
 """
 import argparse, collections, glob, os, subprocess, sys, tempfile
 
-from docxlib import q, load, visible_texts
+from docxlib import q, load, visible_texts, soffice_pdf
 from audit import audit
 
 
@@ -58,14 +59,14 @@ def main():
 
     rep = audit(a.fixed)
     bad = [c for c in rep['checks'] if c['status'] == 'fail']
+    ok &= not bad
     print(f"audit    {'✅' if not bad else '❌'} {len(bad)} failing checks" + ''.join(f"\n   {c['id']}: {c['detail']}" for c in bad))
     print(f"choices  {({k: v['counts'] for k, v in rep['choices'].items()})}")
 
     out_dir = a.out_dir or tempfile.mkdtemp(prefix='docx-verify-')
     os.makedirs(out_dir, exist_ok=True)
     pdf_dir = os.path.dirname(os.path.abspath(a.fixed))
-    subprocess.run(['soffice', '--headless', '--convert-to', 'pdf', '--outdir', pdf_dir, a.fixed],
-                   capture_output=True)
+    conv = soffice_pdf(a.fixed, pdf_dir)
     pdf = os.path.splitext(os.path.abspath(a.fixed))[0] + '.pdf'
     if os.path.exists(pdf):
         pages = subprocess.run(['pdfinfo', pdf], capture_output=True, text=True).stdout
@@ -74,14 +75,14 @@ def main():
         subprocess.run(['pdftoppm', '-png', '-r', '40', pdf, prefix], check=True)
         thumbs = sorted(glob.glob(prefix + '-*.png'))
         sheet = os.path.join(out_dir, 'pages.png')
-        subprocess.run(['magick', 'montage', *thumbs, '-tile', '9x', '-geometry', '+4+4',
+        subprocess.run(['magick', 'montage', *thumbs, '-tile', f'{min(9, len(thumbs))}x', '-geometry', '+4+4',
                         '-background', '#ddd', sheet], check=True)
         for t in thumbs:
             os.remove(t)
         print(f'render   ✅ {n} pages → {pdf}\n         contact sheet → {sheet} (read it, then open single pages at -r 70 where something looks off)')
     else:
         ok = False
-        print('render   ❌ soffice produced no PDF')
+        print('render   ❌ soffice produced no PDF', (conv.stderr or '').strip()[-200:])
     sys.exit(0 if ok else 1)
 
 

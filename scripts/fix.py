@@ -16,7 +16,12 @@ from lxml import etree
 from docxlib import (NS, M, CODE_FONTS, NUMERIC, BOUNDARIES, q, text, style, is_heading, is_code, is_list,
                      is_caption, is_toc, is_table_caption, is_layout_table, is_empty, section_widths, text_width,
                      body_start, soft_breaks, caption_target, has_drawing, twips, grid_width, table_width,
-                     table_indent, block_tables, open_docx, read_styles, fail, is_separator)
+                     table_indent, block_tables, open_docx, read_styles, fail, is_separator, in_math,
+                     min_word_width, visible_borders, next_block)
+from audit import ppr_sig, run_sig
+
+WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
+A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 
 PPR_ORDER = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr',
              'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap',
@@ -140,8 +145,7 @@ def fit_width(tbl, textw):
     for tr in tbl.findall('w:tr', NS):
         for start, span, tc in grid_cells(tr):
             if span == 1 and start < len(cols):
-                words = text(tc).split() or ['']
-                floor[start] = max(floor[start], max(len(w) for w in words) * 125 + 260)
+                floor[start] = max(floor[start], min_word_width(text(tc)), picture_width(tc) + 216)
     floor = [min(f, o) for f, o in zip(floor, old)]
     if sum(floor) >= textw:
         # water-fill: the k widest columns share what the others leave, at a common cap
@@ -164,6 +168,28 @@ def fit_width(tbl, textw):
             if tcw is not None:
                 set_attrs(tcw, w=sum(new[start:start + span]), type='dxa')
     set_attrs(get_or_make(tp, 'tblW', TBLPR_ORDER), w=sum(new), type='dxa')
+    for tr in tbl.findall('w:tr', NS):  # a picture wider than its shrunk cell is scaled down, not squashed
+        for start, span, tc in grid_cells(tr):
+            room = sum(new[start:start + span]) - 216
+            for ext in tc.iter('{%s}extent' % WP):
+                scale_picture(ext, room)
+
+
+def picture_width(tc):
+    """Widest inline picture in a cell, in twips (EMU / 635)."""
+    return max([int(e.get('cx', 0)) // 635 for e in tc.iter('{%s}extent' % WP)] or [0])
+
+
+def scale_picture(ext, room):
+    cx, cy = int(ext.get('cx', 0)), int(ext.get('cy', 0))
+    if room <= 0 or cx // 635 <= room:
+        return
+    k = room * 635 / cx
+    new = {'cx': str(int(cx * k)), 'cy': str(int(cy * k))}
+    ext.attrib.update(new)
+    for a_ext in ext.getparent().iter('{%s}ext' % A):  # the picture's own size inside the graphic
+        if a_ext.get('cx') == str(cx):
+            a_ext.attrib.update(new)
 
 
 def own_cells(tbl):
@@ -189,7 +215,7 @@ def fix_table(tbl, textw, cell_mode, mode, nested=False, font=None):
                 if is_light(c.get(q('val'))):
                     c.getparent().remove(c)
     if mode == 'styled':
-        if mixed_borders(tbl):
+        if mixed_borders(tbl) or (layout_only and visible_borders(tbl)):
             set_borders(tbl, layout_only)
         if cell_mode != 'keep' and not layout_only:
             for ri, tr in enumerate(tbl.findall('w:tr', NS)):
@@ -205,7 +231,10 @@ def fix_table(tbl, textw, cell_mode, mode, nested=False, font=None):
     for tc in own_cells(tbl):  # a table nested in a cell gets the same treatment, sized to the cell
         for inner in tc.findall('w:tbl', NS):
             tcw = tc.find('w:tcPr/w:tcW', NS)
-            inner_w = int(twips(tcw)) - 216 if tcw is not None and twips(tcw) else textw
+            if tcw is not None and tcw.get(q('type')) == 'pct':
+                inner_w = int(twips(tcw) / 5000 * textw) - 216
+            else:
+                inner_w = int(twips(tcw)) - 216 if tcw is not None and twips(tcw) else textw
             fix_table(inner, inner_w, cell_mode, mode, nested=True, font=font)
     if layout_only or cell_mode == 'keep':
         return
@@ -314,6 +343,14 @@ def split_soft_breaks(p):
         if piece:
             cur.append(make_run(rpr, piece))
     groups.append(cur)
+    while len(groups) > 1 and not has_content(groups[0]):  # a break at the very start: no empty first piece
+        groups.pop(0)
+    for i, g in enumerate(groups):  # no space left hanging at either side of a split
+        seq = [e for n in g for e in n.iter(q('t'), '{%s}oMath' % M, *map(q, BOUNDARIES))]
+        if seq and i < len(groups) - 1 and seq[-1].tag == q('t'):
+            seq[-1].text = (seq[-1].text or '').rstrip(' ')
+        if seq and i > 0 and seq[0].tag == q('t'):
+            seq[0].text = (seq[0].text or '').lstrip(' ')
     for c in groups[0]:
         p.append(c)
     sect = pp.find('w:sectPr', NS) if pp is not None else None
@@ -384,6 +421,35 @@ def tidy(p):
     split_soft_breaks(p)
 
 
+def is_image_block(el):
+    return el is not None and ((el.tag == q('tbl') and is_layout_table(el))
+                               or (el.tag == q('p') and has_drawing(el) and not text(el)))
+
+
+def caption_above(p):
+    """Whether a caption sits above what it labels: a table caption by its table (caption_target),
+    a figure caption by the picture next to it (a picture right above wins)."""
+    if is_table_caption(p):
+        return caption_target(p)[1] == 'above'
+    if is_image_block(next_block(p, False)):
+        return False
+    return is_image_block(next_block(p))
+
+
+def list_depth(p):
+    lvl = p.find('w:pPr/w:numPr/w:ilvl', NS)
+    return int(lvl.get(q('val'))) if lvl is not None and str(lvl.get(q('val'))).isdigit() else 0
+
+
+def list_indents(body, cover):
+    """Nesting level → left indents found among body list items (as the audit's list-indent check)."""
+    out = collections.defaultdict(set)
+    for p in body:
+        if p.tag == q('p') and p not in cover and is_list(p) and text(p):
+            out[list_depth(p)].add(ppr_sig(p)[1])
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('src'); ap.add_argument('dst')
@@ -432,7 +498,11 @@ def main():
     for hl in list(body.iter(q('highlight'))):
         hl.getparent().remove(hl)
     for k in region:
-        if k.tag == q('p') and not is_heading(k):
+        if k.tag == q('p') and is_heading(k):  # a heading keeps its breaks, or it would become two headings
+            if not is_code(k):
+                clean_runs(k)
+                collapse_spaces(k)
+        elif k.tag == q('p'):
             tidy(k)
     for t in tables:
         for p in list(t.iter(q('p'))):
@@ -443,6 +513,8 @@ def main():
     if main_font:
         for p in font_ps:
             for f in p.iter(q('rFonts')):
+                if in_math(f):  # equations keep Cambria Math
+                    continue
                 if f.get(q('ascii')) not in (None, main_font) and f.get(q('ascii')) not in CODE_FONTS:
                     for attr in ('ascii', 'hAnsi', 'cs'):
                         f.set(q(attr), main_font)
@@ -470,6 +542,11 @@ def main():
             if k.tag == q('p') and k not in cover and is_empty(k) and not is_separator(k):
                 body.remove(k)
 
+    # captions already sharing one look keep it; only their spacing on the table side is set
+    caption_ps = [k for k in body if k.tag == q('p') and k not in cover and is_caption(k) and not is_toc(k)]
+    restyle_captions = len({(ppr_sig(c)[0],) + run_sig(c) for c in caption_ps}) > 1
+    lists_mixed = any(len(v) > 1 for v in list_indents(body, cover).values())
+
     # 5. paragraph formatting (body only: cover, TOC and code keep theirs)
     for p in list(body):
         if p.tag != q('p') or p in cover or is_toc(p) or is_code(p):
@@ -489,11 +566,20 @@ def main():
                     remove(pp, tag)
             continue
         if is_caption(p):
-            nxt = p.getnext()
-            above = is_table_caption(p) and a.caption != 'below' and nxt is not None and nxt.tag == q('tbl')
-            set_para(p, jc='center', before=240 if above else 120, after=120 if above else 240,
-                     line=240, keep_next=above)
-            set_runs(p, size=22, font=main_font, bold=True)
+            above = caption_above(p)
+            if restyle_captions:
+                set_para(p, jc='center', before=240 if above else 120, after=120 if above else 240,
+                         line=240, keep_next=above)
+                set_runs(p, size=22, font=main_font, bold=True)
+            else:
+                pp = ppr(p)
+                sp = get_or_make(pp, 'spacing', PPR_ORDER)
+                sp.set(q('before'), '240' if above else '120')
+                sp.set(q('after'), '120' if above else '240')
+                set_attrs(get_or_make(pp, 'keepNext', PPR_ORDER), val=1 if above else 0)
+            continue
+        if t and a.para == 'keep' and is_list(p) and lists_mixed:  # an objective fix: indent only
+            set_attrs(get_or_make(ppr(p), 'ind', PPR_ORDER), left=720 * (list_depth(p) + 1), hanging=360)
             continue
         if not t or a.para == 'keep':
             continue
@@ -502,9 +588,7 @@ def main():
         # justify stretches the line before a manual break, so a paragraph that keeps one is left-aligned
         jc = 'left' if any(soft_breaks(p)) else 'both'
         if is_list(p):
-            lvl = p.find('w:pPr/w:numPr/w:ilvl', NS)
-            depth = int(lvl.get(q('val'), 0)) if lvl is not None and str(lvl.get(q('val'))).isdigit() else 0
-            set_para(p, jc=jc, before=before, after=60, line=360, left=720 * (depth + 1), hanging=360)
+            set_para(p, jc=jc, before=before, after=60, line=360, left=720 * (list_depth(p) + 1), hanging=360)
         else:
             set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360,
                      first=720 if a.para == 'indent' else 0)

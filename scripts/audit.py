@@ -6,10 +6,10 @@ choices (caption side, paragraph indent, cell alignment) with whether each is un
 """
 import argparse, collections, json, re, sys
 
-from docxlib import (NS, CODE_FONTS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
+from docxlib import (NS, M, INLINE_OBJECTS, CODE_FONTS, NUMERIC, q, load, text, style, is_heading, is_code, is_list, is_caption,
                      is_table_caption, is_layout_table, is_empty, is_toc, section_widths, text_width,
                      body_start, table_width, table_indent, block_tables, doc_kind, soft_breaks, caption_target,
-                     text_segments, is_separator)
+                     text_segments, is_separator, in_text_box, visible_borders)
 
 CONNECTORS = ['Furthermore', 'Moreover', 'In addition', 'Additionally', 'Overall', 'In conclusion',
               'It is worth noting', 'Notably', 'Firstly', 'Secondly', 'Lastly', 'However']
@@ -91,9 +91,7 @@ def audit(path):
     sizes = collections.Counter(s.get(q('val')) for t in data_tables for s in t.iter(q('sz'))
                                 if s.getparent().tag == q('rPr'))
     add('table-font-size', len(sizes) > 1, f'table run sizes (half-points) {dict(sizes)}', warn=True)
-    framed = sum(1 for t in tables if is_layout_table(t) and any(
-        b.get(q('val')) not in ('nil', 'none') for b in t.iter() if b.getparent() is not None
-        and b.getparent().tag == q('tblBorders')))
+    framed = sum(1 for t in tables if is_layout_table(t) and visible_borders(t))
     add('layout-table-borders', framed, f'{framed} image-layout tables with visible borders')
 
     # captions
@@ -161,15 +159,16 @@ def audit(path):
     add('soft-breaks', fixable or kept, f'{len(fixable)} paragraphs with manual line breaks' + (f': {fixable[:3]}' if fixable else '')
         + (f'; {len(kept)} left in links, fields or list items' if kept else ''), warn=not fixable)
     fills = sum(1 for p in paras if not is_code(p) for s in p.iter(q('shd'))
-                if s.get(q('fill'), 'auto').lower() != 'auto')
+                if s.get(q('fill'), 'auto').lower() != 'auto' and not in_text_box(s))  # text boxes: out of scope
     add('paragraph-shading', fills, f'{fills} paragraph/run fills outside tables and code (white background shows in eye-care mode)')
     hl = sum(1 for _ in body.iter(q('highlight')))
     add('highlight', hl, f'{hl} highlighted runs (whole document, cover included)')
     doubles = [text(p)[:50] for p in body_paras + [p for p in paras if is_list(p)]
                if any(re.search(r'\S {2,}\S', s) for s in text_segments(p))]
     add('double-spaces', doubles, f'{len(doubles)} body paragraphs with runs of spaces' + (f': {doubles[:3]}' if doubles else ''))
-    def raw(p):
-        return ''.join(t.text or '' for t in p.iter(q('t')))
+    def raw(p):  # equations and inline objects count, so a space before one is not at the edge
+        return ''.join(e.text or '' if e.tag == q('t') else '\ufffc'
+                       for e in p.iter(q('t'), '{%s}oMath' % M, *map(q, INLINE_OBJECTS)))
     edges = sum(1 for p in body_paras if raw(p) != raw(p).strip())
     add('edge-spaces', edges, f'{edges} body paragraphs with leading/trailing spaces', warn=True)
 

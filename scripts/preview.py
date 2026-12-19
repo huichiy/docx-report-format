@@ -11,6 +11,8 @@ land on a different page.
 import argparse, os, shlex, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from docxlib import soffice_pdf
 FONTS = ['/System/Library/Fonts/Hiragino Sans GB.ttc', '/System/Library/Fonts/PingFang.ttc',
          '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', 'C:/Windows/Fonts/msyh.ttc']
 FONT = next((f for f in FONTS if os.path.exists(f)), None)  # a CJK-capable font for labels
@@ -53,7 +55,7 @@ def main():
         docs.append((label, dst))
     panels = []
     for i, (label, d) in enumerate(docs):
-        subprocess.run(['soffice', '--headless', '--convert-to', 'pdf', '--outdir', work, d], capture_output=True)
+        soffice_pdf(d, work)
         pdf = os.path.join(work, os.path.splitext(os.path.basename(d))[0] + '.pdf')
         panels.append(panel(pdf, a.find, label, work, f'p{i}.png'))
     subprocess.run(['magick', *panels, '+append', a.out], check=True)

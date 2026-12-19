@@ -30,6 +30,17 @@ INLINE_OBJECTS = ('drawing', 'pict', 'object', 'sym', 'footnoteReference', 'endn
 _STYLE_NAMES = {}  # styleId → canonical style name, filled by load() / read_styles()
 
 
+def soffice_pdf(src, outdir):
+    """Convert to PDF with a private LibreOffice profile, so runs side by side do not collide."""
+    import shutil, subprocess, tempfile
+    profile = tempfile.mkdtemp(prefix='lo-profile-')
+    try:
+        return subprocess.run(['soffice', f'-env:UserInstallation=file://{profile}', '--headless',
+                               '--convert-to', 'pdf', '--outdir', outdir, src], capture_output=True, text=True)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 def q(tag):
     return '{%s}%s' % (W, tag)
 
@@ -70,7 +81,7 @@ def load(path):
     z = open_docx(path)
     try:
         doc = etree.fromstring(z.read('word/document.xml'))
-    except (zipfile.BadZipFile, etree.XMLSyntaxError) as e:
+    except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError) as e:  # RuntimeError: encrypted
         fail(f'{path}: word/document.xml cannot be read ({e})')
     read_styles(z)
     return z, doc
@@ -204,6 +215,33 @@ def is_empty(p):
     return pb is None or pb.get(q('val')) in ('0', 'false')
 
 
+def in_text_box(el):
+    return any(a.tag == q('txbxContent') for a in el.iterancestors())
+
+
+def in_math(el):
+    return any(etree.QName(a).namespace == M for a in el.iterancestors())
+
+
+_CJK = '\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef'
+
+
+def min_word_width(s):
+    """Twips a cell needs for its longest unbreakable piece at 10 pt. CJK text breaks between any
+    two characters, so each CJK character is its own piece."""
+    pieces = re.findall(f'[^\\s{_CJK}]+|[{_CJK}]', s) or ['']
+    return max(len(w) * 125 if not re.match(f'[{_CJK}]', w) else 210 for w in pieces) + 260
+
+
+def visible_borders(tbl):
+    """Borders that draw a line, on the table or on its own cells."""
+    own = [b for b in tbl.findall('w:tblPr/w:tblBorders/*', NS)]
+    for tr in tbl.findall('w:tr', NS):
+        for tc in tr.findall('w:tc', NS):
+            own.extend(tc.findall('w:tcPr/w:tcBorders/*', NS))
+    return [b for b in own if b.get(q('val')) not in ('nil', 'none')]
+
+
 def is_separator(p):
     """An empty paragraph Word needs: between two tables (else they join) or after a table that ends the body."""
     prv, nxt = p.getprevious(), p.getnext()
@@ -306,7 +344,8 @@ def block_tables(elements):
 def doc_kind(body):
     """'styled' when most body paragraphs carry a real paragraph style, else 'direct'."""
     kids = list(body)[body_start(body):]
-    paras = [p for p in kids if p.tag == q('p') and text(p) and not is_heading(p)]
+    # list items (ListParagraph) and captions carry a style in direct documents too
+    paras = [p for p in kids if p.tag == q('p') and text(p) and not (is_heading(p) or is_list(p) or is_caption(p))]
     if not paras:
         return 'direct'
     styled = sum(1 for p in paras if style(p) not in (None, 'Normal'))
@@ -318,9 +357,10 @@ def is_soft(br):
 
 
 def soft_breaks(p):
-    """(fixable, left) soft breaks. Fixable = in a plain run of a non-list paragraph, outside any field."""
+    """(fixable, left) soft breaks. Fixable = in a plain run of a body paragraph (not a list item or
+    heading), outside any field."""
     fixable, left, depth = [], [], 0
-    listy = is_list(p)
+    listy = is_list(p) or is_heading(p)  # splitting would make two list items or two headings
     for child in p:
         for fc in child.iter(q('fldChar')):
             kind = fc.get(q('fldCharType'))
