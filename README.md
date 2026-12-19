@@ -45,9 +45,29 @@ python3 preview.py report.docx --find "Table 3.2:" --out compare.png \
         --variant "A=--mode direct --caption above" --variant "B=--mode direct --caption below"
 ```
 
+## Tested on
+
+The scripts have been run against these documents:
+
+- a Google Docs report exported to Word, plus the same report with merged cells and with pasted-text traces added
+- a Word-styled thesis chapter
+- 18 edge-case documents:
+  - landscape sections
+  - nested tables
+  - breaks inside links and fields
+  - documents with no headings
+  - empty and single-column tables
+  - caption variants
+  - tracked changes
+  - TOC and SEQ fields
+  - code blocks
+  - over-long words in narrow columns
+  - missing page setup
+  - a Title-styled cover
+
 ## Boundaries
 
-- Only formatting changes. The text stays the same, and `verify.py` fails if any paragraph's text differs.
+- Only formatting changes. The text stays the same: `verify.py` fails if any paragraph's text, tracked deletions or field codes differ, and `fix.py` never writes over its input.
 - Writing signals, such as template connectors ("Furthermore", "In conclusion"), are reported but never rewritten.
 - Document properties (author, edit time, version history) are not touched.
 
