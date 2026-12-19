@@ -1,8 +1,12 @@
 """Normalize table, caption and paragraph formatting in a report .docx; the text is untouched.
 
-usage: python3 fix.py in.docx out.docx --mode direct|styled
+usage: python3 fix.py in.docx out.docx [--mode direct|styled]
            [--caption above|below|keep] [--para indent|block|keep] [--cell mixed|center|left|keep]
            [--drop-empty | --keep-empty] [--clear-direct]
+
+Left out, --mode is the audit's kind, and each of --caption, --para and --cell follows the file
+when it is already uniform, else takes the default (below, indent, left). Pass one only for a
+value the user named. The chosen values and their sources are printed.
 
 direct: every paragraph carries its own formatting (Google Docs export); rewrite it.
 styled: paragraphs use Word styles; fix tables only, and with --clear-direct strip the
@@ -18,7 +22,7 @@ from docxlib import (NS, M, CODE_FONTS, NUMERIC, BOUNDARIES, q, text, style, is_
                      body_start, soft_breaks, caption_target, has_drawing, twips, grid_width, table_width,
                      table_indent, block_tables, open_docx, read_styles, fail, is_separator, in_math,
                      min_word_width, visible_borders, next_block)
-from audit import ppr_sig, run_sig
+from audit import audit, ppr_sig, run_sig
 
 WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
@@ -450,25 +454,48 @@ def list_indents(body, cover):
     return out
 
 
+DEFAULTS = {'caption': 'below', 'para': 'indent', 'cell': 'left'}  # for a file that mixes conventions
+
+
+def decide(a):
+    """Fill in what the caller left out: mode from the audit, each choice from the file when it is
+    uniform, else the default. Returns 'name=value (source)' for each, to report to the user."""
+    rep = audit(a.src)
+    told = [f"mode={a.mode or rep['kind']} ({'given' if a.mode else 'audit'})"]
+    a.mode = a.mode or rep['kind']
+    for k in ('caption', 'para', 'cell'):
+        if getattr(a, k) is not None:
+            src = 'given'
+        elif k == 'para' and a.mode == 'styled':
+            setattr(a, k, 'keep'); src = 'styled: the styles own paragraphs'
+        elif rep['choices'][k]['uniform']:
+            setattr(a, k, 'keep'); src = 'file uniform'
+        else:
+            setattr(a, k, DEFAULTS[k]); src = 'file mixed, default'
+        told.append(f'{k}={getattr(a, k)} ({src})')
+    return told
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('src'); ap.add_argument('dst')
-    ap.add_argument('--mode', choices=['direct', 'styled'], required=True)
-    ap.add_argument('--caption', choices=['above', 'below', 'keep'], default='keep')
-    ap.add_argument('--para', choices=['indent', 'block', 'keep'], default='keep')
-    ap.add_argument('--cell', choices=['mixed', 'center', 'left', 'keep'], default='keep')
+    ap.add_argument('--mode', choices=['direct', 'styled'])
+    ap.add_argument('--caption', choices=['above', 'below', 'keep'])
+    ap.add_argument('--para', choices=['indent', 'block', 'keep'])
+    ap.add_argument('--cell', choices=['mixed', 'center', 'left', 'keep'])
     ap.add_argument('--drop-empty', dest='drop_empty', action='store_true', default=None)
     ap.add_argument('--keep-empty', dest='drop_empty', action='store_false')
     ap.add_argument('--clear-direct', action='store_true')
     a = ap.parse_args()
+    if os.path.exists(a.dst) and os.path.exists(a.src) and os.path.samefile(a.src, a.dst):
+        ap.error('out.docx must be a new file; the original is never overwritten')
+    if not os.path.isdir(os.path.dirname(os.path.abspath(a.dst))):
+        fail(f'{os.path.dirname(os.path.abspath(a.dst))}: no such folder for out.docx')
+    told = decide(a)
     if a.drop_empty is None:
         a.drop_empty = a.mode == 'direct'
     if a.mode == 'styled' and a.para != 'keep':
         ap.error('--para applies to direct mode; use --clear-direct for styled documents')
-    if os.path.exists(a.dst) and os.path.samefile(a.src, a.dst):
-        ap.error('out.docx must be a new file; the original is never overwritten')
-    if not os.path.isdir(os.path.dirname(os.path.abspath(a.dst))):
-        fail(f'{os.path.dirname(os.path.abspath(a.dst))}: no such folder for out.docx')
 
     zin = open_docx(a.src)
     try:
@@ -612,6 +639,7 @@ def main():
             os.remove(tmp)
         fail(f'{a.src}: cannot copy the archive ({e}); nothing was written')
     os.replace(tmp, a.dst)
+    print('choices: ' + ', '.join(told))
 
 
 if __name__ == '__main__':

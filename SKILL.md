@@ -13,14 +13,9 @@ Every fix is **format-only**: the text of the report stays identical, which `ver
 
 2. **Audit.** `python3 scripts/audit.py "<file>"`. It prints `kind` (`direct` = every paragraph formatted by hand, typical of Google Docs exports; `styled` = Word styles), one row per check, and the current **choices** with `uniform=True/False`. [`checks.md`](checks.md) explains each check id and its exceptions. *Done when* every row has a status and you have noted the three choices.
 
-3. **Decide.** For each choice, take the first rule that applies and record its source:
-   - the user named a value in this conversation → use it
-   - the file is already uniform → follow the file (`keep`)
-   - the file is mixed → the default: caption **below** the table, body paragraphs **indent** (first line 1.27 cm), table cells **left**
+3. **Decide.** `fix.py` settles the three choices itself: a choice the file already makes uniformly is kept, and a mixed one takes the default (caption **below** the table, body paragraphs **indent** with a 1.27 cm first line, table cells **left**). Your part is the user's word: a value the user named in this conversation goes in as `--caption`, `--para` or `--cell`, and wins. Objective checks (overflow, shading, borders, empty paragraphs, soft breaks, spaces, highlight, odd fonts) are always fixed, without asking. **Stop and ask the user** only for a styled master: show the audit list and ask which items to fix, using `scripts/preview.py` (see its `--help`) when a choice needs a picture. *Done when* you know which values, if any, the user named.
 
-   Objective checks (overflow, shading, borders, empty paragraphs, soft breaks, spaces, highlight, odd fonts) are always fixed, without asking. **Stop and ask the user** only for a styled master: show the audit list and ask which items to fix, using `scripts/preview.py` (see its `--help`) when a choice needs a picture. *Done when* every choice has a value and a source (user / file / default).
-
-4. **Fix.** `python3 scripts/fix.py "<in>" "<out>" --mode <kind> --caption <c> --para <p> --cell <c>` (styled mode takes no `--para`; add `--clear-direct` only when the user asks for paragraphs to fall back to their styles). Write to a new file, `<stem> formatted.docx` beside the original unless the task names the target. When the target path already exists, move the old file into an archive folder first and say what moved.
+4. **Fix.** `python3 scripts/fix.py "<in>" "<out>"`, plus only the user's named values (and `--clear-direct` when the user asks for paragraphs to fall back to their styles). It prints `choices:` with each value and its source (given / file uniform / file mixed, default); keep that line for the hand-off. Write to a new file, `<stem> formatted.docx` beside the original unless the task names the target. When the target path already exists, move the old file into an archive folder first and say what moved.
 
 5. **Verify.** `python3 scripts/verify.py "<in>" "<out>" --out-dir <temp dir>`. Read the contact sheet it prints, then open any page that looks off with `pdftoppm -png -r 70 -f N -l N`. Re-fix and re-verify until clean. *Done when* text ✅, validate ✅ (or skipped when the validator is absent), audit shows 0 failing checks (⚠️ rows may remain), and you have looked at every page.
 

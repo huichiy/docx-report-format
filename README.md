@@ -38,8 +38,8 @@ Claude Code picks the skill up on its own after it creates or edits a `.docx`, o
 ```bash
 cd ~/.claude/skills/docx-report-format/scripts
 python3 audit.py report.docx                       # add --json for machine output
-python3 fix.py report.docx "report formatted.docx" --mode direct \
-        --caption below --para indent --cell left  # styled docs: --mode styled, no --para
+python3 fix.py report.docx "report formatted.docx"   # decides mode and choices from the audit
+python3 fix.py report.docx "report formatted.docx" --caption above   # override one choice
 python3 verify.py report.docx "report formatted.docx" --out-dir /tmp/verify
 python3 preview.py report.docx --find "Table 3.2:" --out compare.png \
         --variant "A=--mode direct --caption above" --variant "B=--mode direct --caption below"
@@ -73,6 +73,16 @@ The scripts have been run against these documents:
   - wide pictures in shrinking columns, equations next to line breaks
   - a document whose captions already share one look
   - damaged, truncated and non-.docx files
+
+## Tests
+
+```bash
+python3 tests/run.py                       # every case; about a minute, 4 at a time
+python3 tests/run.py -k c25                # one case
+git config core.hooksPath .githooks        # once per clone: a push runs the tests first
+```
+
+Each document in `tests/cases/` must fix and verify cleanly, keep the original's bytes, and come out the same when fixed twice. `tests/expect.py` adds the checks `verify.py` cannot see, one per bug the test rounds found. Real reports used as tests go in `tests/private/<group>/` with their own `expect.py`; that folder stays out of git.
 
 ## Boundaries
 
