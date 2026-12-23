@@ -23,7 +23,9 @@ def ppr_sig(p):
         el = pp.find(path, NS) if pp is not None else None
         v = el.get(q(attr)) if el is not None else None
         return str(round(float(v))) if v not in (None, '') and re.fullmatch(r'-?[\d.]+', v) else v
-    return (g('w:jc', 'val'), g('w:ind', 'left'), g('w:ind', 'firstLine'), g('w:spacing', 'after'),
+    chars = g('w:ind', 'firstLineChars')  # an indent counted in characters wins over one in twips
+    first = f'{int(chars) / 100:g} characters' if chars and chars.isdigit() and chars != '0' else g('w:ind', 'firstLine')
+    return (g('w:jc', 'val'), g('w:ind', 'left'), first, g('w:spacing', 'after'),
             g('w:spacing', 'line'))
 
 
@@ -137,13 +139,18 @@ def audit(path):
     add('picture-align', len(aligned) > 1, f'alignment of pictures on their own line {aligned}', warn=kind == 'styled')
 
     # paragraphs
+    special = layout.own_layout(paras)
     if kind == 'styled':
         overrides = sum(1 for p in body_paras if p.find('w:pPr/w:ind', NS) is not None
                         or p.find('w:pPr/w:spacing', NS) is not None or p.find('w:pPr/w:jc', NS) is not None)
         add('para-variants', overrides, f'{overrides}/{len(body_paras)} body paragraphs override their style', warn=True)
     else:  # a paragraph that keeps a manual break is left-aligned on purpose (see fix.py)
-        variants = collections.Counter(ppr_sig(p) for p in body_paras if not any(soft_breaks(p)))
-        add('para-variants', len(variants) > 1, f'{len(variants)} body formats (jc, left, firstLine, after, line): {variants.most_common(4)}')
+        variants = collections.Counter(ppr_sig(p) for p in body_paras if p not in special and not any(soft_breaks(p)))
+        add('para-variants', len(variants) > 1, f'{len(variants)} body formats (jc, left, firstLine, after, line): {variants.most_common(4)}'
+            + (f'; {len(special)} references, quotations, equations or source lines keep their own' if special else ''))
+    main, odd = layout.odd_sizes(paras)
+    add('body-size', odd, f'{len(odd)} runs of body text in another size than the main one ({int(main or 20) / 2:g} pt): '
+        f'{sorted({int(s) / 2 for _, s in odd})}', warn=kind == 'styled')
     empties = sum(1 for p in paras if is_empty(p) and not is_separator(p))
     add('empty-paras', empties, f'{empties} empty paragraphs in the body', warn=kind == 'styled')
     def level(p):
@@ -240,11 +247,11 @@ def audit(path):
 
     # choices
     cell_major = max(explicit, key=explicit.get) if explicit else 'inherit'
-    indents = collections.Counter('indent' if (ppr_sig(p)[2] or '0') not in ('0', None) else 'block' for p in body_paras)
+    indents = collections.Counter('indent' if (ppr_sig(p)[2] or '0') not in ('0', None) else 'block' for p in body_paras if p not in special)
     choices = {
         'caption': {'counts': {k: v for k, v in sides.items() if k != 'none'},
                     'uniform': len([s for s in sides if s != 'none']) == 1},
-        'para': {'counts': dict(indents), 'uniform': len(indents) == 1},
+        'para': {'counts': dict(indents), 'uniform': len(indents) <= 1},
         'cell': {'counts': explicit, 'uniform': len(explicit) <= 1 or is_mixed_rule,
                  'majority': 'mixed' if is_mixed_rule else cell_major},
     }

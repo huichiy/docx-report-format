@@ -14,7 +14,7 @@ CODE_FONTS = {'Courier New', 'Courier', 'Consolas', 'Menlo', 'Monaco', 'Source C
 # space follows and the number is read whole, so "Table 2.1 lists …" in running text is not a caption.
 _TABLE = r'(?:Table|TABLE)\s+|Tab\.\s*|表\s*'
 _FIGURE = r'(?:Figure|FIGURE)\s+|Fig\.\s*|[图圖]\s*'
-_NUM = r'(?:[A-Z]|\d+)(?:\.\d+)*(?![.\d]*\d)'
+_NUM = r'(?:[A-Z]|\d+)(?:[.-]\d+)*(?![.\d]*\d)'
 _SEP = r'\s*(?::|：|\.(?=\s)|[–—-])\s*\S'
 CAPTION_TEXT = re.compile(f'(?:{_TABLE}|{_FIGURE}){_NUM}{_SEP}')
 TABLE_CAPTION_TEXT = re.compile(f'(?:{_TABLE}){_NUM}{_SEP}')
@@ -28,7 +28,21 @@ NOT_EMPTY = ('drawing', 'pict', 'object', 'sym', 'bookmarkStart', 'bookmarkEnd',
 # Inline objects sit between words: spaces on either side of one are separate spaces, not a run of them.
 INLINE_OBJECTS = ('drawing', 'pict', 'object', 'sym', 'footnoteReference', 'endnoteReference', 'ptab')
 _STYLE_NAMES = {}  # styleId → canonical style name, filled by load() / read_styles()
+_STYLE_RPR = {}  # styleId → rPr or None, with the same keys and parents as _STYLE_PPR
 _STYLE_PPR = {}  # styleId → (parent styleId, pPr or None); None = the default paragraph style, '' = docDefaults
+
+
+MAC_FONTS = '''<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/System/Library/Fonts</dir>
+  <dir>/Library/Fonts</dir>
+  <dir>~/Library/Fonts</dir>
+  <dir>/System/Library/AssetsV2/com_apple_MobileAsset_Font8</dir>
+  <dir>/Applications/LibreOffice.app/Contents/Resources/fonts/truetype</dir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+</fontconfig>
+'''
 
 
 def soffice_pdf(src, outdir):
@@ -36,10 +50,17 @@ def soffice_pdf(src, outdir):
     side do not collide."""
     import pathlib, shutil, subprocess, tempfile
     profile = tempfile.mkdtemp(prefix='lo-profile-')
+    env = dict(os.environ)
+    if sys.platform == 'darwin' and not env.get('FONTCONFIG_FILE'):
+        # without this LibreOffice on a Mac may see only its own fonts: Chinese comes out blank and
+        # Arial is replaced, so lines and pages break elsewhere
+        env['FONTCONFIG_FILE'] = os.path.join(profile, 'fonts.conf')
+        with open(env['FONTCONFIG_FILE'], 'w') as f:
+            f.write(MAC_FONTS)
     try:  # as_uri: file:///private/… on macOS, file:///C:/Users/… on Windows
         return subprocess.run(['soffice', f'-env:UserInstallation={pathlib.Path(profile).as_uri()}', '--headless',
                                '--convert-to', 'pdf', '--outdir', outdir,
-                               *([src] if isinstance(src, str) else src)], capture_output=True, text=True)
+                               *([src] if isinstance(src, str) else src)], capture_output=True, text=True, env=env)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -71,14 +92,17 @@ def read_styles(z):
     Heading 1 and "a5" for Caption; the name ("heading 1", "caption") is the same in every language."""
     _STYLE_NAMES.clear()
     _STYLE_PPR.clear()
+    _STYLE_RPR.clear()
     try:
         st = etree.fromstring(z.read('word/styles.xml'))
     except (KeyError, etree.XMLSyntaxError):
         return
     _STYLE_PPR[''] = (None, st.find('w:docDefaults/w:pPrDefault/w:pPr', NS))
+    _STYLE_RPR[''] = st.find('w:docDefaults/w:rPrDefault/w:rPr', NS)
     for s in st.findall('w:style', NS):
         based = s.find('w:basedOn', NS)
         _STYLE_PPR[s.get(q('styleId'))] = (based.get(q('val')) if based is not None else '', s.find('w:pPr', NS))
+        _STYLE_RPR[s.get(q('styleId'))] = s.find('w:rPr', NS)
         if s.get(q('type')) == 'paragraph' and s.get(q('default')) in ('1', 'true', 'on'):
             _STYLE_PPR[None] = (s.get(q('styleId')), None)
         name = s.find('w:name', NS)
@@ -115,21 +139,31 @@ def is_on(el):
     return el is not None and el.get(q('val')) not in ('0', 'false', 'off')
 
 
+def style_chain(p):
+    """The ids of p's style, its parent styles and '' (the document defaults), nearest first."""
+    st = p.find('w:pPr/w:pStyle', NS)
+    sid, seen = st.get(q('val')) if st is not None else None, []
+    while sid not in seen:  # a style that names itself as its parent would loop
+        seen.append(sid)
+        if sid == '':
+            break
+        sid = _STYLE_PPR.get(sid, ('', None))[0]
+    return seen
+
+
+def run_size(r, p):
+    """The text size of a run in half-points: its own, else its paragraph's style's, else the default."""
+    for props in [r.find('w:rPr', NS)] + [_STYLE_RPR.get(sid) for sid in style_chain(p)]:
+        sz = props.find('w:sz', NS) if props is not None else None
+        if sz is not None and sz.get(q('val')):
+            return sz.get(q('val'))
+    return '20'
+
+
 def effective(p, tag, attr=None):
     """The paragraph property that applies to p: its own, else its style's, else the parent style's,
     else the document default. With attr, that attribute's value (each attribute inherits by itself)."""
-    def levels():
-        yield p.find('w:pPr', NS)
-        st = p.find('w:pPr/w:pStyle', NS)
-        sid, seen = st.get(q('val')) if st is not None else None, set()
-        while sid not in seen:  # a style that names itself as its parent would loop
-            seen.add(sid)
-            parent, props = _STYLE_PPR.get(sid, ('', None))
-            yield props
-            if sid == '':
-                return
-            sid = parent
-    for props in levels():
+    for props in [p.find('w:pPr', NS)] + [_STYLE_PPR.get(sid, ('', None))[1] for sid in style_chain(p)]:
         el = props.find('w:' + tag, NS) if props is not None else None
         if el is not None and (attr is None or el.get(q(attr)) is not None):
             return el if attr is None else el.get(q(attr))

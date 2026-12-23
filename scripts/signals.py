@@ -9,9 +9,19 @@ MARKDOWN = re.compile(r'\*\*[^*\s](?:[^*]*[^*\s])?\*\*|^#{1,6}\s+\S|^```|^\|.+\|
 TYPED_ITEM = re.compile(r'(?:[•●▪◦·‣*–-]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s+\S')
 BROKEN = re.compile(r'Error! (?:Reference source not found|Bookmark not defined|No text of specified style'
                     r'|No sequence specified|Not a valid)|错误[!！]\s*(?:未找到引用源|未定义书签|文档中没有指定样式)')
-CAPTION_PARTS = re.compile(f'(?P<table>{_TABLE})(?P<tn>[A-Z\\d][\\d.]*\\d|[A-Z\\d])|(?P<figure>{_FIGURE})(?P<fn>[A-Z\\d][\\d.]*\\d|[A-Z\\d])')
-MENTION = re.compile(r'\b(Tables?|Tab\.|Figures?|Figs?\.?)\s+((?:[A-Z]\.)?\d+(?:\.\d+)*)((?:\s*(?:,|and|&|to|[–-])\s*(?:[A-Z]\.)?\d+(?:\.\d+)*)*)'
-                     r'|([表图圖])\s*(\d+(?:[.-]\d+)*)', re.I)
+_NUMBER = r'[A-Z]?[.-]?\d+(?:[.–-]\d+)*|[A-Z\d]'
+CAPTION_PARTS = re.compile(f'(?P<table>{_TABLE})(?P<tn>{_NUMBER})|(?P<figure>{_FIGURE})(?P<fn>{_NUMBER})')
+
+
+def mention_pattern(dashed):
+    """Mentions of tables and figures. "Tables 1-3" is a range, unless the captions themselves are
+    numbered with a dash ("Table 3-1")."""
+    n = r'\d+(?:[.-]\d+)*' if dashed else r'\d+(?:\.\d+)*'
+    en = rf'(?:[A-Z]\.)?{n}'
+    return re.compile(rf'\b(Tables?|Tab\.|Figures?|Figs?\.?)\s+({en})((?:\s*(?:,|and|&|to|[–-])\s*{en})*)'
+                      rf'|([表图圖])\s*({n})((?:\s*(?:[、和与與及至到~～–-])\s*[表图圖]?\s*{n})*)', re.I)
+
+
 CJK = '\u4e00-\u9fff'
 HALF_WIDTH = re.compile(f'[{CJK}][,;:!?()]|[,;:!?()][{CJK}]|[{CJK}]\\.(?=\\s|$|[{CJK}])')
 
@@ -90,7 +100,7 @@ def caption_numbers(captions):
         m = CAPTION_PARTS.match(text(c))
         if m:
             kind = 'table' if m.group('table') else 'figure'
-            out.append((kind, m.group(kind).strip(), m.group('tn') or m.group('fn')))
+            out.append((kind, m.group(kind).strip(), (m.group('tn') or m.group('fn')).replace('–', '-')))
     return out
 
 
@@ -99,34 +109,43 @@ def numbering_problems(captions):
     out, series, words = [], collections.defaultdict(list), collections.defaultdict(set)
     for kind, word, num in caption_numbers(captions):
         words[kind].add(word)
-        head, _, last = num.rpartition('.')
+        head, sep, last = re.fullmatch(r'(?:(.*)([.-]))?(.*)', num).groups()
         if last.isdigit():
-            series[kind, head].append(int(last))
+            series[kind, (head or '') + (sep or '')].append(int(last))
     for (kind, head), nums in series.items():
         want = list(range(1, len(nums) + 1))
         if nums != want:
-            out.append(f'{kind} {head + ".x" if head else "x"}: {nums}')
+            out.append(f'{kind} {head}x: {nums}')
     return out + [f'{k} labels written as {sorted(w)}' for k, w in words.items() if len(w) > 1]
 
 
 def reference_problems(captions, prose):
     """(captions the text never mentions, numbers the text mentions that no caption has)."""
     have = {(k, n) for k, _, n in caption_numbers(captions)}
-    said = set()
+    said, also = set(), set()  # also: later numbers of a Chinese list, which may count something else
+    dashed = any('-' in n for _, n in have)
+    pattern = mention_pattern(dashed)
     for p in prose:
-        for m in MENTION.finditer(text(p)):
-            if m.group(4):
-                said.add(('table' if m.group(4) == '表' else 'figure', m.group(5)))
-                continue
-            kind = 'table' if m.group(1).lower().startswith('tab') else 'figure'
-            nums = re.findall(r'(?:[A-Z]\.)?\d+(?:\.\d+)*', m.group(2) + (m.group(3) or ''))
-            said.update((kind, n) for n in nums)
-            if re.search(r'to|[–-]', m.group(3) or '') and len(nums) == 2:  # "Tables 3.1 to 3.4"
-                (h, _, a), (h2, _, b) = nums[0].rpartition('.'), nums[1].rpartition('.')
-                if h == h2 and a.isdigit() and b.isdigit():
-                    said.update((kind, f'{h}.{i}' if h else str(i)) for i in range(int(a), min(int(b), int(a) + 50)))
+        t = text(p).replace('‑', '-')
+        if dashed:  # "Table 3–1" typed with a long dash
+            t = re.sub(r'(?<![\d–-])(\d+)–(\d+)(?![\d–-])', r'\1-\2', t)
+        for m in pattern.finditer(t):
+            chinese = m.group(4) is not None
+            first, rest = (m.group(5), m.group(6)) if chinese else (m.group(2), m.group(3))
+            kind = ('table' if m.group(4) == '表' else 'figure') if chinese else \
+                'table' if m.group(1).lower().startswith('tab') else 'figure'
+            joints = re.findall(r'(to|至|到|[~～–-]|,|and|&|[、和与與及])\s*[表图圖]?\s*((?:[A-Z]\.)?\d+(?:[.-]\d+)*)', rest or '', re.I)
+            said.add((kind, first))
+            last = first
+            for joint, n in joints:
+                (also if chinese else said).add((kind, n))
+                if joint.lower() in ('to', '至', '到', '~', '～', '–', '-'):  # "Tables 3.1 to 3.4"
+                    (h, a), (h2, b) = (re.fullmatch(r'(.*?)(\d+)', x).groups() for x in (last, n))
+                    if h == h2:
+                        also.update((kind, f'{h}{i}') for i in range(int(a), min(int(b), int(a) + 50)))
+                last = n
     name = lambda s: [f'{k.title()} {n}' for k, n in sorted(s)]
-    return name(have - said), name(said - have) if have else []
+    return name(have - said - also), name(said - have) if have else []
 
 
 def half_width_punctuation(paras):

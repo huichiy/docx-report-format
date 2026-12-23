@@ -236,7 +236,45 @@ def p6_majority(orig, fixed):
     return bad + ([] if slanted == ['Allegro'] else [f'P6: italic caption text {slanted}'])
 
 
+def layout_of(path, *starts):
+    out = {}
+    for p in body(path).iter(q('p')):
+        if text(p).startswith(starts):
+            pp = p.find('w:pPr', NS)
+            out[text(p)[:20]] = [sorted((etree_name(e), k.split('}')[1], v) for k, v in e.attrib.items() if v != '0')
+                                 for e in pp if etree_name(e) in ('ind', 'jc', 'spacing')]
+    return out
+
+
+def p7_own_layout(orig, fixed):
+    """References, quotations, equations and source lines are laid out differently on purpose."""
+    starts = ('Smith', 'Tan', 'Students said', 'The tool', 'y =', 'Source')
+    a, b = layout_of(orig, *starts), layout_of(fixed, *starts)
+    bad = [f'P7: {k!r} {a[k]} -> {b.get(k)}' for k in a if a[k] != b.get(k)] + ([] if len(a) == 6 else ['P7: probes missing'])
+    body_looks = {str(v) for v in layout_of(fixed, 'The survey', 'ChatGPT', 'Most').values()}
+    return bad + ([] if len(body_looks) == 1 else [f'P7: body text not even {body_looks}'])
+
+
+def p9_body_sizes(orig, fixed):
+    bad = [f'P9: body-size is {v}, expected {w}' for path, w in ((orig, 'fail'), (fixed, 'ok'))
+           for v in status(path, 'body-size').values() if v != w] or ([] if status(orig, 'body-size') else ['P9: no body-size check'])
+    got = {t[:6]: s for t, s in ((text(r), attr(r, 'w:rPr/w:sz', 'val')) for r in body(fixed).iter(q('r')))}
+    want = {'The su': '24', 'ChatGP': '24', 'Most s': '24', '2': '16', 'Main p': '32'}
+    return bad + [f'P9: {k!r} is {got.get(k)}, expected {v}' for k, v in want.items() if got.get(k) != v]
+
+
+def p10_cjk(orig, fixed):
+    bad = [f'P10: false alarm {k}' for path in (orig, fixed)
+           for k, v in status(path, 'caption-numbers', 'caption-refs').items() if v != 'ok']
+    inds = [attr(p, 'w:pPr/w:ind', 'firstLineChars') for p in body(fixed).iter(q('p')) if text(p).startswith(('本次', '多数', '只有'))]
+    return bad + ([] if inds == ['200'] * 3 else [f'P10: two-character indents {inds}'])
+
+
 EXPECT = {
+    'p07_own_layout_uniform': p7_own_layout,
+    'p08_own_layout_mixed': p7_own_layout,
+    'p09_body_sizes': p9_body_sizes,
+    'p10_cjk_numbers_indent': p10_cjk,
     'p06_follow_the_majority': p6_majority,
     'p01_page_breaks_direct': p1_page_breaks,
     'p02_page_breaks_styled': p1_page_breaks,

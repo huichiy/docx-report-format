@@ -3,7 +3,8 @@ fix.py changes exactly the same elements, so the two always agree."""
 import re
 
 from docxlib import (NS, NUMERIC, q, text, style, is_section_heading, is_code, is_caption, is_table_caption, is_toc,
-                     is_layout_table, has_drawing, caption_target, next_block, effective, is_on, in_text_box)
+                     is_layout_table, has_drawing, caption_target, next_block, effective, is_on, in_text_box,
+                     is_heading, is_list, run_size, M)
 
 WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
 LONG_CELL = 800  # characters: a row this long may need more than a page, so it must be free to break
@@ -163,3 +164,53 @@ def coloured_runs(paras):
             dark = 0.299 * r + 0.587 * g + 0.114 * b < 110
             (grey if dark and max(r, g, b) - min(r, g, b) <= 40 else other).append(c)
     return grey, other
+
+
+CITED = re.compile(r'\([^()]*(?:\b(?:19|20)\d\d[a-z]?\b|\bpp?\.\s*\d+)[^()]*\)\s*[.。]?\s*$')
+SOURCE_LINE = re.compile(r'(?:Sources?|Notes?)\s*[:.]|(?:来源|來源|资料来源|注)\s*[:：]')
+
+
+def own_layout(paras):
+    """Body paragraphs laid out differently on purpose, which one body format would ruin: reference
+    entries with a hanging indent, block quotations, centred equations and source lines."""
+    def num(p, attr):
+        try:
+            return float(effective(p, 'ind', attr) or 0)
+        except ValueError:
+            return 0
+    out = set()
+    for p in paras:
+        t = text(p)
+        if not t or is_heading(p) or is_list(p) or is_caption(p) or is_code(p) or is_toc(p):
+            continue
+        ind = p.find('w:pPr/w:ind', NS)
+        first_line = ind is not None and (ind.get(q('firstLine')) or '0') != '0'
+        hanging = not first_line and (num(p, 'hanging') > 0 or num(p, 'hangingChars') > 0)
+        quotation = num(p, 'left') > 0 and (num(p, 'right') > 0 or (num(p, 'left') >= 567 and CITED.search(t)))
+        centred = effective(p, 'jc', 'val') == 'center' and (
+            p.find('.//{%s}oMath' % M) is not None or (len(t) <= 80 and '=' in t) or SOURCE_LINE.match(t))
+        if hanging or quotation or centred:
+            out.add(p)
+    return out
+
+
+def odd_sizes(paras):
+    """(main size, [(run, its size)]) for body text and list items: runs in another size than most of
+    the text. Bold lines standing alone (typed headings), sizes that come from a named style, raised
+    text and special layouts are left out."""
+    skip, counts, runs = own_layout(paras), {}, []
+    for p in paras:
+        t = text(p)
+        if not t or p in skip or is_heading(p) or is_caption(p) or is_code(p) or is_toc(p) or (len(t) <= 100 and all_bold(p)):
+            continue
+        for r in p.iter(q('r')):
+            raised = r.find('w:rPr/w:vertAlign', NS)
+            if not text(r) or in_text_box(r) or (raised is not None and raised.get(q('val')) != 'baseline'):
+                continue
+            if style(p) not in (None, 'Normal') and r.find('w:rPr/w:sz', NS) is None:
+                continue  # the size of a named style, such as a heading for the appendix, is meant
+            size = run_size(r, p)
+            counts[size] = counts.get(size, 0) + len(text(r))
+            runs.append((r, size))
+    main = max(counts, key=counts.get) if counts else None
+    return main, [(r, size) for r, size in runs if size != main]

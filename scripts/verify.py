@@ -6,7 +6,7 @@ Writes fixed.pdf next to fixed.docx and a page contact sheet (pages.png) into DI
 (the test suite renders many files in one go). Exit 1 when the text changed, validation failed, the audit still has
 failing checks, or rendering failed.
 """
-import argparse, collections, glob, os, subprocess, sys, tempfile
+import argparse, collections, glob, os, shutil, subprocess, sys, tempfile
 
 from docxlib import q, load, visible_texts, soffice_pdf
 from audit import audit
@@ -78,9 +78,16 @@ def main():
     out_dir = a.out_dir or tempfile.mkdtemp(prefix='docx-verify-')
     os.makedirs(out_dir, exist_ok=True)
     pdf_dir = os.path.dirname(os.path.abspath(a.fixed))
-    conv = None if a.pdf else soffice_pdf(a.fixed, pdf_dir)
-    pdf = a.pdf or os.path.splitext(os.path.abspath(a.fixed))[0] + '.pdf'
-    if os.path.exists(pdf):
+    name = os.path.splitext(os.path.basename(a.fixed))[0] + '.pdf'
+    pdf, conv = a.pdf or os.path.join(pdf_dir, name), None
+    fresh = bool(a.pdf) and os.path.exists(a.pdf)
+    if not a.pdf:  # rendered elsewhere first, so a PDF left from an earlier run cannot pass for this one
+        with tempfile.TemporaryDirectory(prefix='docx-pdf-') as tmp:
+            conv = soffice_pdf(a.fixed, tmp)
+            fresh = os.path.exists(os.path.join(tmp, name))
+            if fresh:
+                shutil.move(os.path.join(tmp, name), pdf)
+    if fresh:
         pages = subprocess.run(['pdfinfo', pdf], capture_output=True, text=True).stdout
         n = next((l.split()[-1] for l in pages.splitlines() if l.startswith('Pages')), '?')
         prefix = os.path.join(out_dir, 'th')

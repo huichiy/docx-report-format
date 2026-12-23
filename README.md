@@ -6,7 +6,7 @@ It was built while fixing a university group report exported from Google Docs: t
 
 ## What it does
 
-1. **Audit** (read-only): 40 checks across tables, captions, pictures, page breaks, paragraphs and pasted-content traces, including what only you can fix in Word (a stale table of contents, broken cross-references, typed headings). See [`checks.md`](checks.md).
+1. **Audit** (read-only): 41 checks across tables, captions, pictures, page breaks, paragraphs and pasted-content traces, including what only you can fix in Word (a stale table of contents, broken cross-references, typed headings). See [`checks.md`](checks.md).
 2. **Decide**: when the document already does something one way throughout, it keeps that, and the odd paragraph or cell size follows the rest. Where the document is mixed, it falls back to the defaults (caption below the table, 1.27 cm first-line indent, left-aligned cells).
 3. **Fix**: writes a **new** file and leaves the original untouched.
 4. **Verify**: checks that every paragraph's text is unchanged, validates the XML, re-audits the result, renders it to PDF and makes a contact sheet of every page.
@@ -22,7 +22,7 @@ One page with the usual problems, and the same page after one run:
 
 ![Before: grey and highlighted text, a shaded table, an oversized picture. After: the same text in one format](docs/images/overall.png)
 
-All 40 checks, one sample page each. The "before" pages are made-up samples of common problems, not a real report. "Fixed by the skill" is what `fix.py` wrote; "fixed by hand" shows the page after you follow the advice.
+All 41 checks, one sample page each. The "before" pages are made-up samples of common problems, not a real report. "Fixed by the skill" is what `fix.py` wrote; "fixed by hand" shows the page after you follow the advice.
 
 <details>
 <summary><b>Tables</b> (8): <code>fix.py</code> repairs these</summary>
@@ -142,11 +142,15 @@ All 40 checks, one sample page each. The "before" pages are made-up samples of c
 </details>
 
 <details>
-<summary><b>Fonts and colour</b> (4): <code>fix.py</code> repairs these</summary>
+<summary><b>Fonts and colour</b> (5): <code>fix.py</code> repairs these</summary>
 
 **`fonts`** Several body fonts → the main font
 
 ![Several body fonts, before and after](docs/images/fonts.png)
+
+**`body-size`** Body text in several sizes → the main size
+
+![Body text in several sizes, before and after](docs/images/body-size.png)
 
 **`text-colour`** Dark grey text pasted from a chat window → black; a real colour stays
 
@@ -276,7 +280,7 @@ The scripts have been run against these documents:
   - wide pictures in shrinking columns, equations next to line breaks
   - a document whose captions already share one look
   - damaged, truncated and non-.docx files
-- 6 documents for the majority rule and the page-break, picture and report-only checks, one of them correct throughout to catch false alarms
+- 10 documents for the majority rule, layouts to leave alone (references, quotations, equations), text sizes, Chinese numbering, and the page-break, picture and report-only checks, one of them correct throughout to catch false alarms
 
 ## Tests
 

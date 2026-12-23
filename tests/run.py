@@ -109,6 +109,19 @@ def misuse():
         r = script(name, *args)
         if r.returncode == 0 or 'Traceback' in r.stderr:
             bad.append(f'{label}: rc={r.returncode}' + (' with a traceback' if 'Traceback' in r.stderr else ''))
+    # a PDF left from an earlier run must not pass for this one when LibreOffice fails
+    shutil.copy(good, os.path.join(m, 'stale.docx'))
+    open(os.path.join(m, 'stale.pdf'), 'wb').write(open(sorted(glob.glob(os.path.join(TESTS, 'cases', '*', '*.pdf')))[0], 'rb').read())
+    broken = os.path.join(m, 'bin')
+    os.makedirs(broken, exist_ok=True)
+    open(os.path.join(broken, 'soffice'), 'w').write('#!/bin/sh\nexit 1\n')
+    os.chmod(os.path.join(broken, 'soffice'), 0o755)
+    if os.name != 'nt':
+        env = dict(os.environ, PATH=broken + os.pathsep + os.environ['PATH'])
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'verify.py'), good, os.path.join(m, 'stale.docx')],
+                           capture_output=True, text=True, env=env)
+        if 'render   ❌' not in r.stdout:
+            bad.append('verify took an old PDF for a new one')
     left = [f for f in ('o1.docx', 'o2.docx', 'o4.docx') if os.path.exists(os.path.join(m, f))]
     if left:
         bad.append(f'output left behind: {left}')

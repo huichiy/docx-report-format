@@ -690,12 +690,28 @@ def main():
     caption_ps = [k for k in body if k.tag == q('p') and k not in cover and is_caption(k) and not is_toc(k)]
     restyle_captions = len({(ppr_sig(c)[0],) + run_sig(c) for c in caption_ps}) > 1
     lists_mixed = any(len(v) > 1 for v in list_indents(body, cover).values())
-    if a.mode == 'direct' and a.para == 'keep':
-        own = [k for k in body if k.tag == q('p') and k not in cover and text(k) and not (
-            is_heading(k) or is_caption(k) or is_code(k) or is_list(k) or is_toc(k))]
-        if not follow_majority(own):
-            a.para = 'indent' if (ppr_sig(own[0])[2] or '0') != '0' else 'block'
-        for p in own:
+    main_size, first_chars, special = None, None, set()
+    if a.mode == 'direct':
+        paras = [k for k in body if k.tag == q('p') and k not in cover]
+        main_size, odd = layout.odd_sizes(paras)
+        for r, _ in odd:
+            rp = r.find('w:rPr', NS)
+            if rp is None:
+                rp = etree.Element(q('rPr'))
+                r.insert(0, rp)
+            for tag in ('sz', 'szCs'):
+                set_attrs(get_or_make(rp, tag, RPR_ORDER), val=main_size)
+        special = layout.own_layout(paras)
+        own = [p for p in paras if text(p) and not (is_heading(p) or is_caption(p) or is_code(p) or is_list(p) or is_toc(p))]
+        plain = [p for p in own if p not in special]
+        indents = [p.find('w:pPr/w:ind', NS) for p in plain if (ppr_sig(p)[2] or '0') != '0']
+        chars = collections.Counter(i.get(q('firstLineChars')) for i in indents)
+        first_chars = (majority(chars) or (None,))[0]
+        if first_chars == '0':
+            first_chars = None
+        if a.para == 'keep' and plain and not follow_majority(plain):
+            a.para = 'indent' if indents else 'block'
+        for p in own if a.para == 'keep' else special:
             sp = p.find('w:pPr/w:spacing', NS)
             if p.getprevious() is not None and p.getprevious().tag == q('tbl') \
                     and (sp is None or sp.get(q('before')) in (None, '0')):
@@ -735,7 +751,7 @@ def main():
         if t and a.para == 'keep' and is_list(p) and lists_mixed:  # an objective fix: indent only
             set_attrs(get_or_make(ppr(p), 'ind', PPR_ORDER), left=720 * (list_depth(p) + 1), hanging=360)
             continue
-        if not t or a.para == 'keep':
+        if not t or a.para == 'keep' or p in special:
             continue
         prev = p.getprevious()
         before = 240 if prev is not None and prev.tag == q('tbl') else 0
@@ -746,6 +762,10 @@ def main():
         else:
             set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360,
                      first=720 if a.para == 'indent' else 0)
+            if a.para == 'indent' and first_chars:  # Chinese text: two characters, not a fixed width
+                ind = p.find('w:pPr/w:ind', NS)
+                ind.set(q('firstLineChars'), first_chars)
+                ind.set(q('firstLine'), str(int(first_chars) * int(main_size or 24) // 10))
 
     # 6. page breaks, pictures and text colour
     fix_page_breaks(body, tables, cover, a.mode, had_header)
