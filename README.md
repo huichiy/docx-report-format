@@ -244,7 +244,21 @@ If Anthropic's `docx` skill is installed, `verify.py` also runs its `validate.py
 
 ## Use
 
-Claude Code picks the skill up on its own after it creates or edits a `.docx`, or when you complain about the formatting. You can also run the scripts directly:
+Claude Code picks the skill up on its own after it creates or edits a `.docx`, or when you complain about the formatting. You can also start it yourself with `/docx-report-format path/to/report.docx`.
+
+To run it **only** when you type that command, add this to `~/.claude/settings.json` (or open `/skills`, highlight the skill and press `Space` until it says `user-only`, then `Esc`):
+
+```json
+{
+  "skillOverrides": {
+    "docx-report-format": "user-invocable-only"
+  }
+}
+```
+
+If the file already has settings, add only the `skillOverrides` part to them.
+
+You can also run the scripts directly:
 
 ```bash
 cd ~/.claude/skills/docx-report-format/scripts
