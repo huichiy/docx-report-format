@@ -2,7 +2,7 @@
 
 A [Claude Code](https://claude.com/claude-code) skill that audits and fixes the **formatting** of a report `.docx` — and proves it left the **text** alone.
 
-It was built while fixing a university group report exported from Google Docs: tables ran past the margin, header rows were shaded blue, captions sat above some tables and below others, and nine different paragraph formats were mixed together. The same scripts also catch the usual traces of pasted AI text: white backgrounds that show up in eye-care mode, manual line breaks, stray spaces and highlights.
+It was built while fixing a university group report exported from Google Docs: tables ran past the margin, header rows were shaded blue, captions sat above some tables and below others, and nine different paragraph formats were mixed together. The same scripts also clear formatting left over from pasted text: white backgrounds that show up in eye-care mode, manual line breaks, stray spaces and highlights.
 
 ## What it does
 
