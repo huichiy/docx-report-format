@@ -1,8 +1,9 @@
 """Check a fixed .docx against its original: same text, valid XML, clean audit, rendered pages.
 
-usage: python3 verify.py original.docx fixed.docx [--out-dir DIR]
+usage: python3 verify.py original.docx fixed.docx [--out-dir DIR] [--pdf RENDERED.pdf]
 Writes fixed.pdf next to fixed.docx and a page contact sheet (pages.png) into DIR
-(default: a new temp dir). Exit 1 when the text changed, validation failed, the audit still has
+(default: a new temp dir). --pdf names a PDF already rendered from fixed.docx, to skip that step
+(the test suite renders many files in one go). Exit 1 when the text changed, validation failed, the audit still has
 failing checks, or rendering failed.
 """
 import argparse, collections, glob, os, subprocess, sys, tempfile
@@ -20,9 +21,20 @@ def paragraphs(path):
     return out
 
 
+def render_pages(pdf, prefix, pages):
+    """One small PNG per page; a long report is cut into up to four page ranges rendered side by side."""
+    parts = min(4, max(1, pages // 20))
+    step = -(-pages // parts) if pages else 0
+    ranges = [['-f', str(i * step + 1), '-l', str(min(pages, (i + 1) * step))] for i in range(parts)] if pages else [[]]
+    jobs = [subprocess.Popen(['pdftoppm', '-png', '-r', '40', *r, pdf, prefix]) for r in ranges]
+    if any([j.wait() for j in jobs]):
+        sys.exit('render   ❌ pdftoppm failed')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('original'); ap.add_argument('fixed'); ap.add_argument('--out-dir')
+    ap.add_argument('--pdf')
     a = ap.parse_args()
     ok = True
 
@@ -66,14 +78,14 @@ def main():
     out_dir = a.out_dir or tempfile.mkdtemp(prefix='docx-verify-')
     os.makedirs(out_dir, exist_ok=True)
     pdf_dir = os.path.dirname(os.path.abspath(a.fixed))
-    conv = soffice_pdf(a.fixed, pdf_dir)
-    pdf = os.path.splitext(os.path.abspath(a.fixed))[0] + '.pdf'
+    conv = None if a.pdf else soffice_pdf(a.fixed, pdf_dir)
+    pdf = a.pdf or os.path.splitext(os.path.abspath(a.fixed))[0] + '.pdf'
     if os.path.exists(pdf):
         pages = subprocess.run(['pdfinfo', pdf], capture_output=True, text=True).stdout
         n = next((l.split()[-1] for l in pages.splitlines() if l.startswith('Pages')), '?')
         prefix = os.path.join(out_dir, 'th')
-        subprocess.run(['pdftoppm', '-png', '-r', '40', pdf, prefix], check=True)
-        thumbs = sorted(glob.glob(prefix + '-*.png'))
+        render_pages(pdf, prefix, int(n) if n.isdigit() else 0)
+        thumbs = sorted(glob.glob(prefix + '-*.png'), key=lambda f: int(f.rsplit('-', 1)[1][:-4]))
         sheet = os.path.join(out_dir, 'pages.png')
         subprocess.run(['magick', 'montage', *thumbs, '-tile', f'{min(9, len(thumbs))}x', '-geometry', '+4+4',
                         '-background', '#ddd', sheet], check=True)
@@ -82,7 +94,7 @@ def main():
         print(f'render   ✅ {n} pages → {pdf}\n         contact sheet → {sheet} (read it, then open single pages at -r 70 where something looks off)')
     else:
         ok = False
-        print('render   ❌ soffice produced no PDF', (conv.stderr or '').strip()[-200:])
+        print('render   ❌ soffice produced no PDF', (conv.stderr or '').strip()[-200:] if conv else a.pdf)
     sys.exit(0 if ok else 1)
 
 

@@ -28,15 +28,18 @@ NOT_EMPTY = ('drawing', 'pict', 'object', 'sym', 'bookmarkStart', 'bookmarkEnd',
 # Inline objects sit between words: spaces on either side of one are separate spaces, not a run of them.
 INLINE_OBJECTS = ('drawing', 'pict', 'object', 'sym', 'footnoteReference', 'endnoteReference', 'ptab')
 _STYLE_NAMES = {}  # styleId → canonical style name, filled by load() / read_styles()
+_STYLE_PPR = {}  # styleId → (parent styleId, pPr or None); None = the default paragraph style, '' = docDefaults
 
 
 def soffice_pdf(src, outdir):
-    """Convert to PDF with a private LibreOffice profile, so runs side by side do not collide."""
+    """Convert one file, or a list of files, to PDF with a private LibreOffice profile, so runs side by
+    side do not collide."""
     import pathlib, shutil, subprocess, tempfile
     profile = tempfile.mkdtemp(prefix='lo-profile-')
     try:  # as_uri: file:///private/… on macOS, file:///C:/Users/… on Windows
         return subprocess.run(['soffice', f'-env:UserInstallation={pathlib.Path(profile).as_uri()}', '--headless',
-                               '--convert-to', 'pdf', '--outdir', outdir, src], capture_output=True, text=True)
+                               '--convert-to', 'pdf', '--outdir', outdir,
+                               *([src] if isinstance(src, str) else src)], capture_output=True, text=True)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -67,11 +70,17 @@ def read_styles(z):
     """Map styleIds to style names. Word in Chinese and other languages writes ids such as "1" for
     Heading 1 and "a5" for Caption; the name ("heading 1", "caption") is the same in every language."""
     _STYLE_NAMES.clear()
+    _STYLE_PPR.clear()
     try:
         st = etree.fromstring(z.read('word/styles.xml'))
     except (KeyError, etree.XMLSyntaxError):
         return
+    _STYLE_PPR[''] = (None, st.find('w:docDefaults/w:pPrDefault/w:pPr', NS))
     for s in st.findall('w:style', NS):
+        based = s.find('w:basedOn', NS)
+        _STYLE_PPR[s.get(q('styleId'))] = (based.get(q('val')) if based is not None else '', s.find('w:pPr', NS))
+        if s.get(q('type')) == 'paragraph' and s.get(q('default')) in ('1', 'true', 'on'):
+            _STYLE_PPR[None] = (s.get(q('styleId')), None)
         name = s.find('w:name', NS)
         if s.get(q('styleId')) and name is not None and name.get(q('val')):
             _STYLE_NAMES[s.get(q('styleId'))] = ''.join(w[:1].upper() + w[1:] for w in name.get(q('val')).split())
@@ -99,6 +108,32 @@ def style(p):
         return None
     sid = st.get(q('val'))
     return _STYLE_NAMES.get(sid, sid)
+
+
+def is_on(el):
+    """An on/off property such as w:b or w:keepNext: present and not switched off."""
+    return el is not None and el.get(q('val')) not in ('0', 'false', 'off')
+
+
+def effective(p, tag, attr=None):
+    """The paragraph property that applies to p: its own, else its style's, else the parent style's,
+    else the document default. With attr, that attribute's value (each attribute inherits by itself)."""
+    def levels():
+        yield p.find('w:pPr', NS)
+        st = p.find('w:pPr/w:pStyle', NS)
+        sid, seen = st.get(q('val')) if st is not None else None, set()
+        while sid not in seen:  # a style that names itself as its parent would loop
+            seen.add(sid)
+            parent, props = _STYLE_PPR.get(sid, ('', None))
+            yield props
+            if sid == '':
+                return
+            sid = parent
+    for props in levels():
+        el = props.find('w:' + tag, NS) if props is not None else None
+        if el is not None and (attr is None or el.get(q(attr)) is not None):
+            return el if attr is None else el.get(q(attr))
+    return None
 
 
 def is_heading(p):

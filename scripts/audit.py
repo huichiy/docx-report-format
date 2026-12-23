@@ -11,6 +11,8 @@ from docxlib import (NS, M, INLINE_OBJECTS, CODE_FONTS, NUMERIC, q, load, text, 
                      body_start, table_width, table_indent, block_tables, doc_kind, soft_breaks, caption_target,
                      text_segments, is_separator, in_text_box, visible_borders)
 
+import layout, signals
+
 CONNECTORS = ['Furthermore', 'Moreover', 'In addition', 'Additionally', 'Overall', 'In conclusion',
               'It is worth noting', 'Notably', 'Firstly', 'Secondly', 'Lastly', 'However']
 
@@ -26,14 +28,19 @@ def ppr_sig(p):
 
 
 def run_sig(p):
-    sizes, bold = set(), set()
+    """(sizes, bold, slanted) of a paragraph's runs. Slanted means all of the text is italic: one
+    italic word is emphasis, not a look."""
+    sizes, bold, italic = set(), set(), set()
     for r in p.findall('.//w:r', NS):
         rp = r.find('w:rPr', NS)
         s = rp.find('w:sz', NS) if rp is not None else None
         b = rp.find('w:b', NS) if rp is not None else None
         sizes.add(s.get(q('val')) if s is not None else None)
         bold.add(b is not None and b.get(q('val')) not in ('0', 'false'))
-    return tuple(sorted(map(str, sizes))), tuple(sorted(bold))
+        i = rp.find('w:i', NS) if rp is not None else None
+        if text(r).strip():
+            italic.add(i is not None and i.get(q('val')) not in ('0', 'false'))
+    return tuple(sorted(map(str, sizes))), tuple(sorted(bold)), italic == {True}
 
 
 def border_colour(b):
@@ -94,6 +101,13 @@ def audit(path):
     framed = sum(1 for t in tables if is_layout_table(t) and visible_borders(t))
     add('layout-table-borders', framed, f'{framed} image-layout tables with visible borders')
 
+    broken_headers = sum(1 for t in data_tables if layout.header_not_repeating(t))
+    add('table-header-repeat', broken_headers, f'{broken_headers} tables whose header row does not repeat on the next page')
+    splitting = sum(len(layout.splitting_rows(t)) for t in data_tables)
+    add('table-row-split', splitting, f'{splitting} table rows can be cut in half by a page end')
+    floating = sum(1 for t in tables if t.find('w:tblPr/w:tblpPr', NS) is not None)
+    add('table-floating', floating, f'{floating} tables with text wrapped around them (their header cannot repeat and the caption can drift away)', warn=True)
+
     # captions
     caps = [p for p in paras if is_table_caption(p)]
     sides = collections.Counter(caption_target(c)[1] for c in caps)
@@ -105,6 +119,22 @@ def audit(path):
         sigs = collections.Counter((ppr_sig(p)[0],) + run_sig(p) for p in all_caps)
     add('caption-format', len(sigs) > (2 if kind == 'styled' else 1),
         f'{len(sigs)} caption formats {dict(sigs) if kind == "styled" else ""}')
+
+    cut = layout.split_captions(paras)
+    add('caption-split', cut, f'{len(cut)} places where a caption can land on another page than its table or picture')
+    numbers = signals.numbering_problems(all_caps)
+    add('caption-numbers', numbers, f'{len(numbers)} caption numbering problems' + (f': {numbers[:4]}' if numbers else ''), warn=True)
+    silent, unknown = signals.reference_problems(all_caps, body_paras + [p for p in paras if is_list(p)])
+    add('caption-refs', silent or unknown, f'never mentioned in the text: {silent[:8] or "none"}; mentioned but no such caption: {unknown[:8] or "none"}', warn=True)
+
+    # pictures
+    wide = layout.wide_pictures(paras, widths, textw)
+    add('picture-overflow', wide, f'{len(wide)} pictures wider than the text area')
+    table_paras = [p for t in tables for p in t.iter(q('p'))]
+    clipped = layout.clipped_pictures(paras + table_paras)
+    add('picture-clipped', clipped, f'{len(clipped)} pictures cut to a strip by an exact line height')
+    aligned = {k: len(v) for k, v in layout.picture_alignments(paras).items()}
+    add('picture-align', len(aligned) > 1, f'alignment of pictures on their own line {aligned}', warn=kind == 'styled')
 
     # paragraphs
     if kind == 'styled':
@@ -128,6 +158,14 @@ def audit(path):
     heads = sum(1 for p in paras if is_heading(p) and (p.find('w:pPr/w:spacing', NS) is not None
                                                       or p.find('w:pPr/w:jc', NS) is not None))
     add('heading-overrides', heads, f'{heads} headings with direct spacing/alignment', warn=kind == 'styled')
+    loose = [text(p)[:50] for p in layout.loose_headings(paras)]
+    add('heading-stranded', loose, f'{len(loose)} headings can be left alone at the bottom of a page' + (f': {loose[:3]}' if loose else ''))
+    widows = len(layout.no_widow_control(body_paras))
+    add('widow-lines', widows, f'{widows} body paragraphs can leave a single line on a page', warn=kind == 'styled')
+    fake = signals.fake_headings(body_paras)
+    add('fake-headings', fake, f'{len(fake)} bold lines that look like headings but carry no heading style' + (f': {fake[:3]}' if fake else ''), warn=True)
+    typed = signals.typed_lists(body_paras)
+    add('typed-lists', typed, f'{len(typed)} list items with the bullet or number typed as text' + (f': {[t[:30] for t in typed[:3]]}' if typed else ''), warn=True)
     tight = sum(1 for p in body_paras if p.getprevious() is not None and p.getprevious().tag == q('tbl')
                 and (p.find('w:pPr/w:spacing', NS) is None
                      or p.find('w:pPr/w:spacing', NS).get(q('before')) in (None, '0')))
@@ -171,6 +209,28 @@ def audit(path):
                        for e in p.iter(q('t'), '{%s}oMath' % M, *map(q, INLINE_OBJECTS)))
     edges = sum(1 for p in body_paras if raw(p) != raw(p).strip())
     add('edge-spaces', edges, f'{edges} body paragraphs with leading/trailing spaces', warn=True)
+
+    grey, coloured = layout.coloured_runs([p for p in scope if not is_caption(p)])
+    seen = sorted({c.get(q('val')).upper() for c in grey + coloured})
+    add('text-colour', grey or coloured, f'{len(grey)} runs in dark grey instead of black, {len(coloured)} in another colour {seen[:6]}', warn=not grey)
+    marks = signals.markdown_traces(scope)
+    add('markdown-traces', marks, f'{len(marks)} paragraphs with Markdown or chatbot marks left in the text' + (f': {[m[:40] for m in marks[:3]]}' if marks else ''), warn=True)
+
+    # document-wide: report only
+    shown, dangling = signals.broken_references(body)
+    add('broken-refs', shown or dangling, f'{len(shown)} error messages printed in the text, {len(dangling)} cross-references to a missing bookmark'
+        + (f': {(shown + dangling)[:4]}' if shown or dangling else ''), warn=True)
+    absent = signals.missing_from_toc(body)
+    add('toc-stale', absent, 'no table of contents' if absent is None else f'{len(absent)} headings missing from the table of contents'
+        + (f': {[a[:40] for a in absent[:3]]}' if absent else ''), warn=True)
+    long_doc = sum(len(text(p)) for p in body_paras) > 5000
+    numbered = signals.has_page_numbers(z)
+    add('page-numbers', long_doc and not numbered, 'page number field ' + ('found' if numbered else 'not found in any header or footer'), warn=True)
+    papers, margins = signals.page_setups(body)
+    add('page-setup', len(papers) > 1 or len(margins) > 1, f'{len(papers)} paper sizes and {len(margins)} margin sets (points)'
+        + (f': {sorted(papers)} {sorted(margins)}' if len(papers) > 1 or len(margins) > 1 else ''), warn=True)
+    half = signals.half_width_punctuation(body_paras)
+    add('cjk-punctuation', half, f'{len(half)} English punctuation marks in Chinese text' + (f': {half[:5]}' if half else ''), warn=True)
 
     # writing signals: report only
     words = ' '.join(text(p) for p in body_paras)

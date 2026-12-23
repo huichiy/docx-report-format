@@ -1,6 +1,7 @@
 """Run every test document through fix → verify and check the invariants.
 
-usage: python3 tests/run.py [-j WORKERS] [-k NAME-SUBSTRING]
+usage: python3 tests/run.py [-j WORKERS] [-k NAME-SUBSTRING] [--shard I/N]
+Shards write to their own folders, so 1/3, 2/3 and 3/3 can run at the same time; together they are the full run.
 Cases are tests/cases/*/*.docx, plus tests/private/*/*.docx when that folder exists (it holds
 real reports and stays out of git). Each case must fix and verify cleanly (text, validate, audit,
 render), leave the original's bytes unchanged, and give the same document.xml when fixed a second
@@ -15,6 +16,8 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(TESTS), 'scripts')
 OUT = os.path.join(TESTS, 'out')
 PY = sys.executable
+sys.path.insert(0, SCRIPTS)
+from docxlib import soffice_pdf
 
 
 def script(name, *args):
@@ -35,17 +38,38 @@ def load_expect(path):
     return mod.EXPECT, getattr(mod, 'ARGS', {})
 
 
-def run_case(src, expect, args):
+def paths(src):
+    """(case name, its stem, work folder, fixed.docx, rendered PDF)"""
     name = os.path.relpath(src, TESTS).replace(os.sep, '/')
-    stem = os.path.splitext(os.path.basename(src))[0]
     work = os.path.join(OUT, os.path.splitext(name)[0])
+    flat = os.path.splitext(name)[0].replace('/', '__')
+    return name, os.path.splitext(os.path.basename(src))[0], work, os.path.join(work, flat + '.docx'), \
+        os.path.join(OUT, 'pdf', flat + '.pdf')
+
+
+def fix_case(src, args):
+    """Fix one case; returns (hash of the original beforehand, fix.py's result)."""
+    _, stem, work, fixed, _ = paths(src)
     os.makedirs(work, exist_ok=True)
-    fixed, again = os.path.join(work, 'fixed.docx'), os.path.join(work, 'again.docx')
-    before, bad = sha(src), []
-    r = script('fix.py', src, fixed, *args.get(stem, []))
+    before = sha(src)
+    return before, script('fix.py', src, fixed, *args.get(stem, []))
+
+
+def render(batch):
+    """Render a batch in one LibreOffice start. A file it leaves out is rendered by verify.py itself."""
+    files = [f for f in (paths(src)[3] for src in batch) if os.path.exists(f)]
+    if files:
+        soffice_pdf(files, os.path.join(OUT, 'pdf'))
+
+
+def check_case(src, before, r, expect, args):
+    name, stem, work, fixed, pdf = paths(src)
+    again, bad = os.path.join(work, 'again.docx'), []
     if r.returncode:
         return name, [f'fix.py failed: {(r.stderr or r.stdout).strip().splitlines()[-1:]}']
-    v = script('verify.py', src, fixed, '--out-dir', work)
+    # p04 goes through verify.py's own rendering, as a user's file does
+    ready = ['--pdf', pdf] if os.path.exists(pdf) and stem != 'p04_clean' else []
+    v = script('verify.py', src, fixed, '--out-dir', work, *ready)
     if v.returncode:
         bad.append('verify: ' + ' | '.join(l.strip() for l in v.stdout.splitlines() if '❌' in l or l.startswith('   '))[:400])
     r = script('fix.py', fixed, again, *args.get(stem, []))
@@ -92,12 +116,17 @@ def misuse():
 
 
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument('-j', type=int, default=4, help='cases run side by side')
     ap.add_argument('-k', help='only cases whose path contains this')
+    ap.add_argument('--shard', default='1/1', help='run part I of N, e.g. 2/3')
     a = ap.parse_args()
+    part, parts = map(int, a.shard.split('/'))
+    if parts > 1:
+        OUT = os.path.join(OUT, f'shard-{part}')
     shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    os.makedirs(os.path.join(OUT, 'pdf'))
     expect, args = load_expect(os.path.join(TESTS, 'expect.py'))
     more, more_args = load_expect(os.path.join(TESTS, 'private', 'expect.py'))
     expect.update(more)
@@ -106,9 +135,12 @@ def main():
                    + glob.glob(os.path.join(TESTS, 'private', '*', '*.docx')))
     if a.k:
         cases = [c for c in cases if a.k in c]
+    cases = cases[part - 1::parts]
     with ThreadPoolExecutor(a.j) as pool:
-        results = list(pool.map(lambda c: run_case(c, expect, args), cases))
-    if not a.k:
+        done = list(pool.map(lambda c: fix_case(c, args), cases))
+        list(pool.map(render, [cases[i::a.j] for i in range(a.j)]))
+        results = list(pool.map(lambda c: check_case(c[0], *c[1], expect, args), zip(cases, done)))
+    if not a.k and part == 1:
         results.append(misuse())
     failed = [(n, b) for n, b in results if b]
     for name, bad in failed:

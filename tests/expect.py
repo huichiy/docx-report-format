@@ -169,7 +169,80 @@ def a1_verify_exit(orig, fixed):
     return [] if r.returncode == 1 else ['A1: verify.py passed an unfixed file whose audit fails']
 
 
+def status(path, *ids):
+    got = {c['id']: c['status'] for c in audit(path)['checks']}
+    return {i: got[i] for i in ids}
+
+
+PAGE_IDS = ('table-header-repeat', 'table-row-split', 'caption-split', 'picture-overflow', 'picture-clipped',
+            'heading-stranded', 'text-colour')
+SIGNAL_IDS = ('caption-numbers', 'caption-refs', 'fake-headings', 'typed-lists', 'markdown-traces', 'broken-refs',
+              'toc-stale', 'page-numbers', 'page-setup', 'cjk-punctuation')
+
+
+def p1_page_breaks(orig, fixed):
+    bad = [f'P1: {k} not found in the original' for k, v in status(orig, *PAGE_IDS).items() if v != 'fail']
+    b = body(fixed)
+    rows = b.find('w:tbl', NS).findall('w:tr', NS)
+    marked = [i for i, r in enumerate(rows) if r.find('w:trPr/w:tblHeader', NS) is not None]
+    if marked != [0]:
+        bad.append(f'P1: rows marked as header {marked}')
+    free = [i for i, r in enumerate(rows) if r.find('w:trPr/w:cantSplit', NS) is None]
+    if 5 not in free or 1 in free:
+        bad.append(f'P1: rows free to break {free}; only a very long row should be')
+    colours = [c.get(q('val')) for c in b.iter(q('color'))]
+    if 'C00000' not in colours or '374151' in colours or '333333' not in colours:
+        bad.append(f'P1: a real colour or a link colour was touched {colours}')
+    for p in b.iter(q('p')):
+        if p.find('.//w:drawing', NS) is not None and attr(p, 'w:pPr/w:keepNext', 'val') != '1':
+            bad.append('P1: a picture can leave its caption behind')
+    sizes = lambda path: [round(int(e.get('cx')) / int(e.get('cy')), 2) for e in body(path).iter('{%s}extent' % WP)]
+    return bad + ([] if sizes(orig) == sizes(fixed) else ['P1: a picture was squashed'])
+
+
+def p3_signals(orig, fixed):
+    return [f'P3: {k} not reported' for path in (orig, fixed) for k, v in status(path, *SIGNAL_IDS).items() if v != 'warn']
+
+
+def p4_clean(orig, fixed):
+    ids = PAGE_IDS + SIGNAL_IDS + ('picture-align', 'widow-lines', 'table-floating')
+    return [f'P4: false alarm {k}' for k, v in status(orig, *ids).items() if v != 'ok']
+
+
+def p5_headers(orig, fixed):
+    got = [sum(1 for r in t.findall('w:tr', NS) if r.find('w:trPr/w:tblHeader', NS) is not None)
+           for t in body(fixed).findall('w:tbl', NS)]
+    want = [1, 2, 0, 0, 1]  # all rows marked, two-row header, label/value pairs, numbers only, floating
+    return [] if got == want else [f'P5: header rows {got}, expected {want}']
+
+
+def p6_majority(orig, fixed):
+    """A file whose choices are uniform keeps its look; the odd paragraph, cell or caption follows the rest."""
+    bad = [f'P6: {k} not found in the original' for k, v in
+           status(orig, 'para-variants', 'para-after-table', 'caption-format').items() if v == 'ok']
+    bad += [f'P6: {k} left {v}' for k, v in
+            status(fixed, 'para-variants', 'para-after-table', 'caption-format').items() if v != 'ok']
+    b = body(fixed)
+    looks = {(attr(p, 'w:pPr/w:jc', 'val'), attr(p, 'w:pPr/w:spacing', 'line')) for p in b.findall('w:p', NS)
+             if text(p).startswith(('The survey', 'ChatGPT', 'Most'))}
+    if looks != {('left', '300')}:
+        bad.append(f'P6: body paragraphs do not follow the majority {looks}')
+    sizes = [({s.get(q('val')) for s in rows[0].iter(q('sz'))}, {s.get(q('val')) for r in rows[1:] for s in r.iter(q('sz'))})
+             for rows in (t.findall('w:tr', NS) for t in b.findall('w:tbl', NS))]
+    if any(s != ({'22'}, {'20'}) for s in sizes):
+        bad.append(f'P6: header and body cell sizes {sizes}')
+    slanted = [''.join(t.text for t in r.iter(q('t'))) for p in b.findall('w:p', NS) if text(p).startswith('Table')
+               for r in p.iter(q('r')) if r.find('w:rPr/w:i', NS) is not None and r.find('w:rPr/w:i', NS).get(q('val')) != '0']
+    return bad + ([] if slanted == ['Allegro'] else [f'P6: italic caption text {slanted}'])
+
+
 EXPECT = {
+    'p06_follow_the_majority': p6_majority,
+    'p01_page_breaks_direct': p1_page_breaks,
+    'p02_page_breaks_styled': p1_page_breaks,
+    'p03_signals': p3_signals,
+    'p04_clean': p4_clean,
+    'p05_table_headers': p5_headers,
     'c24_inline_objects_spaces': f1_spaces_beside_objects,
     'c09_equations': f1_spaces_beside_objects,
     'c25_white_header_cell_lists': f2_f10_header_and_cells,

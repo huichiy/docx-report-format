@@ -23,6 +23,7 @@ from docxlib import (NS, M, CODE_FONTS, NUMERIC, BOUNDARIES, q, text, style, is_
                      table_indent, block_tables, open_docx, read_styles, fail, is_separator, in_math,
                      min_word_width, visible_borders, next_block)
 from audit import audit, ppr_sig, run_sig
+import layout
 
 WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
@@ -94,7 +95,7 @@ def set_para(p, *, jc, before, after, line, left=0, first=None, hanging=None, ke
         set_attrs(get_or_make(pp, 'keepNext', PPR_ORDER), val=1 if keep_next else 0)
 
 
-def set_runs(p, *, size, font, bold=None):
+def set_runs(p, *, size, font, bold=None, italic=None):
     for r in p.iter(q('r')):
         rp = r.find('w:rPr', NS)
         if rp is None:
@@ -109,6 +110,9 @@ def set_runs(p, *, size, font, bold=None):
         if bold is not None:
             for tag in ('b', 'bCs'):
                 set_attrs(get_or_make(rp, tag, RPR_ORDER), val=1 if bold else 0)
+        if italic is not None:
+            for tag in ('i', 'iCs'):
+                set_attrs(get_or_make(rp, tag, RPR_ORDER), val=1 if italic else 0)
         for tag in ('sz', 'szCs'):
             set_attrs(get_or_make(rp, tag, RPR_ORDER), val=size)
 
@@ -261,6 +265,60 @@ def cell_jc(cell_mode, ri, tc):
     if ri == 0 or cell_mode == 'center' or NUMERIC.fullmatch(text(tc)):
         return 'center'
     return 'left'
+
+
+def majority(counts):
+    """(value,) of the most common entry, or None when two share the lead."""
+    top = counts.most_common(2)
+    return (top[0][0],) if top and (len(top) == 1 or top[0][1] > top[1][1]) else None
+
+
+def even_cell_sizes(tables):
+    """One text size for header rows and one for the other rows, for tables that keep their own look
+    (--cell keep): the most common size of each, or 10 pt when none leads."""
+    data = [t for t in tables if not is_layout_table(t)]
+    if len({s.get(q('val')) for t in data for s in t.iter(q('sz')) if s.getparent().tag == q('rPr')}) < 2:
+        return
+    rows = [t.findall('w:tr', NS) for t in data]
+    for group in ([r[0] for r in rows if r], [tr for r in rows for tr in r[1:]]):
+        paras = [p for tr in group for p in tr.iter(q('p')) if not is_code(p)]
+        def size(r):
+            s = r.find('w:rPr/w:sz', NS)
+            return s.get(q('val')) if s is not None else None
+        counts = collections.Counter(size(r) for p in paras for r in p.iter(q('r')) if text(r).strip())
+        if len(counts) < 2:
+            continue
+        size_ = (majority(counts) or ('20',))[0]
+        for p in paras:
+            if size_ is None:  # most cells follow the style
+                for rp in p.iter(q('rPr')):
+                    remove(rp, 'sz')
+                    remove(rp, 'szCs')
+            else:
+                set_runs(p, size=size_, font=None)
+
+
+def follow_majority(paras):
+    """Body paragraphs of a file that indents (or does not indent) all of them, brought to the format
+    most of them share. False when no format leads; the caller then uses the default look."""
+    paras = [p for p in paras if not any(soft_breaks(p))]
+    counts = collections.Counter(map(ppr_sig, paras))
+    if len(counts) < 2:
+        return True
+    top = majority(counts)
+    if top is None:
+        return False
+    like = [p for p in paras if ppr_sig(p) == top[0]]
+    model = next((p for p in like if p.getprevious() is None or p.getprevious().tag != q('tbl')), like[0])
+    for p in paras:
+        if ppr_sig(p) == top[0]:
+            continue
+        for tag in ('spacing', 'ind', 'jc'):
+            remove(ppr(p), tag)
+            own = model.find(f'w:pPr/w:{tag}', NS)
+            if own is not None:
+                set_attrs(get_or_make(ppr(p), tag, PPR_ORDER), **{etree.QName(k).localname: v for k, v in own.attrib.items()})
+    return True
 
 
 def is_light(val):
@@ -454,6 +512,60 @@ def list_indents(body, cover):
     return out
 
 
+def set_row_flag(tr, tag, on=True):
+    trpr = tr.find('w:trPr', NS)
+    if trpr is None:
+        if not on:
+            return
+        trpr = etree.Element(q('trPr'))
+        before = tr.find('w:tblPrEx', NS)
+        if before is not None:
+            before.addnext(trpr)
+        else:
+            tr.insert(0, trpr)
+    remove(trpr, tag)
+    if on:
+        trpr.insert(0, etree.Element(q(tag)))
+
+
+def fix_page_breaks(body, region_tables, cover, mode, had_header):
+    """Page-break, picture and text-colour fixes, on the finished layout. They hold in both modes: none
+    of them changes how a paragraph looks, only where a page may end and whether a picture shows whole."""
+    paras = [k for k in body if k.tag == q('p') and k not in cover]
+    widths, textw = section_widths(body), text_width(body)
+    for t in region_tables:
+        if is_layout_table(t):
+            continue
+        rows = t.findall('w:tr', NS)
+        if t in had_header or layout.header_not_repeating(t):
+            n = layout.header_rows(t) if t in had_header or layout.has_header(t) else 0
+            for i, tr in enumerate(rows):
+                set_row_flag(tr, 'tblHeader', i < n)
+        for tr in layout.splitting_rows(t):
+            set_row_flag(tr, 'cantSplit')
+    for p in layout.loose_headings(paras) + layout.split_captions(paras):
+        set_attrs(get_or_make(ppr(p), 'keepNext', PPR_ORDER), val=1)
+    for ext, room in layout.wide_pictures(paras, widths, textw):
+        scale_picture(ext, room)
+    cells = [p for t in region_tables for p in t.iter(q('p'))]
+    for p in layout.clipped_pictures(paras + cells):
+        sp = get_or_make(ppr(p), 'spacing', PPR_ORDER)
+        sp.set(q('line'), '240')
+        sp.set(q('lineRule'), 'auto')
+    for c in layout.coloured_runs([p for p in paras + cells if not is_caption(p)])[0]:
+        set_attrs(c, val='auto')
+    if mode != 'direct':
+        return
+    for p in layout.no_widow_control([p for p in paras if not (
+            is_heading(p) or is_caption(p) or is_code(p) or is_list(p) or is_toc(p))]):
+        set_attrs(get_or_make(ppr(p), 'widowControl', PPR_ORDER), val=1)
+    pictures = layout.picture_alignments(paras)
+    if len(pictures) > 1:
+        for p in sum(pictures.values(), []):
+            set_attrs(get_or_make(ppr(p), 'jc', PPR_ORDER), val='center')
+            set_attrs(get_or_make(ppr(p), 'ind', PPR_ORDER), left=0, right=0, firstLine=0)
+
+
 DEFAULTS = {'caption': 'below', 'para': 'indent', 'cell': 'left'}  # for a file that mixes conventions
 
 
@@ -517,9 +629,14 @@ def main():
                                 if f.get(q('ascii')) and f.get(q('ascii')) not in CODE_FONTS)
     main_font = fonts.most_common(1)[0][0] if fonts and a.mode == 'direct' else None
 
+    # a coloured first row is the sign of a header, and step 1 removes the colour
+    had_header = {t for t in tables if layout.has_header(t) and layout.header_not_repeating(t)}
+
     # 1. tables, each fitted to its own section (the cover is left alone)
     for t in tables:
         fix_table(t, widths.get(t, textw), a.cell, a.mode, font=main_font)
+    if a.mode == 'direct' and a.cell == 'keep':
+        even_cell_sizes(tables)
 
     # 2. pasted-content traces: highlights everywhere; fills, spaces and soft breaks in body and cells
     for hl in list(body.iter(q('highlight'))):
@@ -573,6 +690,16 @@ def main():
     caption_ps = [k for k in body if k.tag == q('p') and k not in cover and is_caption(k) and not is_toc(k)]
     restyle_captions = len({(ppr_sig(c)[0],) + run_sig(c) for c in caption_ps}) > 1
     lists_mixed = any(len(v) > 1 for v in list_indents(body, cover).values())
+    if a.mode == 'direct' and a.para == 'keep':
+        own = [k for k in body if k.tag == q('p') and k not in cover and text(k) and not (
+            is_heading(k) or is_caption(k) or is_code(k) or is_list(k) or is_toc(k))]
+        if not follow_majority(own):
+            a.para = 'indent' if (ppr_sig(own[0])[2] or '0') != '0' else 'block'
+        for p in own:
+            sp = p.find('w:pPr/w:spacing', NS)
+            if p.getprevious() is not None and p.getprevious().tag == q('tbl') \
+                    and (sp is None or sp.get(q('before')) in (None, '0')):
+                get_or_make(ppr(p), 'spacing', PPR_ORDER).set(q('before'), '240')
 
     # 5. paragraph formatting (body only: cover, TOC and code keep theirs)
     for p in list(body):
@@ -597,7 +724,7 @@ def main():
             if restyle_captions:
                 set_para(p, jc='center', before=240 if above else 120, after=120 if above else 240,
                          line=240, keep_next=above)
-                set_runs(p, size=22, font=main_font, bold=True)
+                set_runs(p, size=22, font=main_font, bold=True, italic=False if run_sig(p)[2] else None)
             else:
                 pp = ppr(p)
                 sp = get_or_make(pp, 'spacing', PPR_ORDER)
@@ -619,6 +746,9 @@ def main():
         else:
             set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360,
                      first=720 if a.para == 'indent' else 0)
+
+    # 6. page breaks, pictures and text colour
+    fix_page_breaks(body, tables, cover, a.mode, had_header)
 
     # Word needs a paragraph after a table that ends the body
     last = body[-2] if len(body) > 1 and body[-1].tag == q('sectPr') else (body[-1] if len(body) else None)
