@@ -246,16 +246,26 @@ def caption_target(p):
     """(data table this table caption belongs to, 'above' | 'below'), or (None, 'none').
 
     A caption between two tables belongs below the first one when the second table
-    carries its own caption underneath.
+    carries its own caption underneath, or when the document's other captions sit below their tables.
     """
-    nxt, prv = next_block(p), next_block(p, False)
-    nt = nxt is not None and nxt.tag == q('tbl') and not is_layout_table(nxt)
-    pt = prv is not None and prv.tag == q('tbl') and not is_layout_table(prv)
+    def neighbours(c):
+        return [n if n is not None and n.tag == q('tbl') and not is_layout_table(n) else None
+                for n in (next_block(c), next_block(c, False))]
+    nxt, prv = neighbours(p)
+    nt, pt = nxt is not None, prv is not None
     if nt and pt:
         after = next_block(nxt)
         if after is not None and after.tag == q('p') and is_table_caption(after):
             return prv, 'below'
-        return nxt, 'above'
+        before = next_block(prv, False)
+        if before is not None and before.tag == q('p') and is_table_caption(before):
+            return nxt, 'above'  # the first table has its caption already
+        votes = 0
+        for c in p.getparent().iterchildren(q('p')):
+            if c is not p and is_table_caption(c):
+                n, v = neighbours(c)
+                votes += (n is None and v is not None) - (n is not None and v is None)
+        return (prv, 'below') if votes > 0 else (nxt, 'above')
     if nt:
         return nxt, 'above'
     if pt:

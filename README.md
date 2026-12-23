@@ -6,7 +6,7 @@ It was built while fixing a university group report exported from Google Docs: t
 
 ## What it does
 
-1. **Audit** (read-only): 41 checks across tables, captions, pictures, page breaks, paragraphs and pasted-content traces, including what only you can fix in Word (a stale table of contents, broken cross-references, typed headings). See [`checks.md`](checks.md).
+1. **Audit** (read-only): 42 checks across tables, captions, pictures, page breaks, paragraphs and pasted-content traces, including what only you can fix in Word (a stale table of contents, broken cross-references, typed headings). See [`checks.md`](checks.md).
 2. **Decide**: when the document already does something one way throughout, it keeps that, and the odd paragraph or cell size follows the rest. Where the document is mixed, it falls back to the defaults (caption below the table, 1.27 cm first-line indent, left-aligned cells).
 3. **Fix**: writes a **new** file and leaves the original untouched.
 4. **Verify**: checks that every paragraph's text is unchanged, validates the XML, re-audits the result, renders it to PDF and makes a contact sheet of every page.
@@ -22,7 +22,7 @@ One page with the usual problems, and the same page after one run:
 
 ![Before: grey and highlighted text, a shaded table, an oversized picture. After: the same text in one format](docs/images/overall.png)
 
-All 41 checks, one sample page each. The "before" pages are made-up samples of common problems, not a real report. "Fixed by the skill" is what `fix.py` wrote; "fixed by hand" shows the page after you follow the advice.
+All 42 checks, one sample page each. The "before" pages are made-up samples of common problems, not a real report. "Fixed by the skill" is what `fix.py` wrote; "fixed by hand" shows the page after you follow the advice.
 
 <details>
 <summary><b>Tables</b> (8): <code>fix.py</code> repairs these</summary>
@@ -96,11 +96,15 @@ All 41 checks, one sample page each. The "before" pages are made-up samples of c
 </details>
 
 <details>
-<summary><b>Paragraphs and lists</b> (7): <code>fix.py</code> repairs these</summary>
+<summary><b>Paragraphs and lists</b> (8): <code>fix.py</code> repairs these</summary>
 
 **`para-variants`** Mixed indents, spacing and alignment → one format
 
 ![Mixed indents, spacing and alignment, before and after](docs/images/para-variants.png)
+
+**`reference-indent`** APA references without a hanging indent → 1.27 cm hanging
+
+![APA references without a hanging indent, before and after](docs/images/reference-indent.png)
 
 **`empty-paras`** Empty lines used as spacing → removed
 
@@ -280,7 +284,7 @@ The scripts have been run against these documents:
   - wide pictures in shrinking columns, equations next to line breaks
   - a document whose captions already share one look
   - damaged, truncated and non-.docx files
-- 10 documents for the majority rule, layouts to leave alone (references, quotations, equations), text sizes, Chinese numbering, and the page-break, picture and report-only checks, one of them correct throughout to catch false alarms
+- 14 documents for the majority rule, APA references, captions between tables, layouts to leave alone (references, quotations, equations), text sizes, Chinese numbering, and the page-break, picture and report-only checks, one of them correct throughout to catch false alarms
 
 ## Tests
 

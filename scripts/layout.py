@@ -166,8 +166,33 @@ def coloured_runs(paras):
     return grey, other
 
 
+REFERENCES = re.compile(r'(?:[\d.]+\s*)?(?:references?|reference list|list of references|bibliography|works cited|参考文献|參考文獻|参考资料)\s*[:：]?', re.I)
+# "Smith, J. (2024). …", "Tan, K. (2025, March 3). …", "Campus Press. (n.d.). …"; not "[1] …" or "1. …"
+AUTHOR_DATE = re.compile(r'(?![\[(（【\d]).{2,400}?[(（](?:(?:19|20)\d\d[a-z]?(?:[,，]\s?[^()（）]*)?|n\.d\.(?:-[a-z])?|in press)[)）]\s?[.。]')
 CITED = re.compile(r'\([^()]*(?:\b(?:19|20)\d\d[a-z]?\b|\bpp?\.\s*\d+)[^()]*\)\s*[.。]?\s*$')
 SOURCE_LINE = re.compile(r'(?:Sources?|Notes?)\s*[:.]|(?:来源|來源|资料来源|注)\s*[:：]')
+
+
+def hangs(p):
+    """Its second and later lines are set in further than the first."""
+    ind = p.find('w:pPr/w:ind', NS)
+    if ind is not None and (ind.get(q('firstLine')) or '0') != '0':
+        return False
+    return any((effective(p, 'ind', a) or '0') not in ('0', '0.0') for a in ('hanging', 'hangingChars'))
+
+
+def references(paras):
+    """(entries that hang, entries that do not): author-date entries under a References heading."""
+    hanging, flat, inside = [], [], False
+    for p in paras:
+        t = text(p)
+        if REFERENCES.fullmatch(t):
+            inside = not is_toc(p)
+        elif is_heading(p) or is_section_heading(p) or (t and len(t) <= 100 and all_bold(p)):
+            inside = False
+        elif inside and AUTHOR_DATE.match(t) and not (SOURCE_LINE.match(t) or is_list(p) or is_caption(p) or is_code(p) or is_toc(p)):
+            (hanging if hangs(p) else flat).append(p)
+    return hanging, flat
 
 
 def own_layout(paras):
@@ -178,18 +203,15 @@ def own_layout(paras):
             return float(effective(p, 'ind', attr) or 0)
         except ValueError:
             return 0
-    out = set()
+    out, flat = set(), set(references(paras)[1])
     for p in paras:
         t = text(p)
-        if not t or is_heading(p) or is_list(p) or is_caption(p) or is_code(p) or is_toc(p):
+        if not t or p in flat or is_heading(p) or is_list(p) or is_caption(p) or is_code(p) or is_toc(p):
             continue
-        ind = p.find('w:pPr/w:ind', NS)
-        first_line = ind is not None and (ind.get(q('firstLine')) or '0') != '0'
-        hanging = not first_line and (num(p, 'hanging') > 0 or num(p, 'hangingChars') > 0)
         quotation = num(p, 'left') > 0 and (num(p, 'right') > 0 or (num(p, 'left') >= 567 and CITED.search(t)))
         centred = effective(p, 'jc', 'val') == 'center' and (
             p.find('.//{%s}oMath' % M) is not None or (len(t) <= 80 and '=' in t) or SOURCE_LINE.match(t))
-        if hanging or quotation or centred:
+        if hangs(p) or quotation or centred:
             out.add(p)
     return out
 

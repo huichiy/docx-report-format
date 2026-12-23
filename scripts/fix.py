@@ -298,6 +298,14 @@ def even_cell_sizes(tables):
                 set_runs(p, size=size_, font=None)
 
 
+def copy_layout(src, dst, *tags):
+    for tag in tags:
+        remove(ppr(dst), tag)
+        own = src.find(f'w:pPr/w:{tag}', NS)
+        if own is not None:
+            set_attrs(get_or_make(ppr(dst), tag, PPR_ORDER), **{etree.QName(k).localname: v for k, v in own.attrib.items()})
+
+
 def follow_majority(paras):
     """Body paragraphs of a file that indents (or does not indent) all of them, brought to the format
     most of them share. False when no format leads; the caller then uses the default look."""
@@ -313,11 +321,7 @@ def follow_majority(paras):
     for p in paras:
         if ppr_sig(p) == top[0]:
             continue
-        for tag in ('spacing', 'ind', 'jc'):
-            remove(ppr(p), tag)
-            own = model.find(f'w:pPr/w:{tag}', NS)
-            if own is not None:
-                set_attrs(get_or_make(ppr(p), tag, PPR_ORDER), **{etree.QName(k).localname: v for k, v in own.attrib.items()})
+        copy_layout(model, p, 'spacing', 'ind', 'jc')
     return True
 
 
@@ -670,6 +674,9 @@ def main():
             if tbl is None:
                 continue
             if side != a.caption:
+                prv, nxt = cap.getprevious(), cap.getnext()
+                if prv is not None and nxt is not None and prv.tag == nxt.tag == q('tbl'):
+                    prv.addnext(etree.Element(q('p')))  # two tables that touch become one in Word
                 body.remove(cap)
                 if a.caption == 'above':
                     tbl.addprevious(cap)
@@ -690,7 +697,7 @@ def main():
     caption_ps = [k for k in body if k.tag == q('p') and k not in cover and is_caption(k) and not is_toc(k)]
     restyle_captions = len({(ppr_sig(c)[0],) + run_sig(c) for c in caption_ps}) > 1
     lists_mixed = any(len(v) > 1 for v in list_indents(body, cover).values())
-    main_size, first_chars, special = None, None, set()
+    main_size, first_chars, special, flat = None, None, set(), []
     if a.mode == 'direct':
         paras = [k for k in body if k.tag == q('p') and k not in cover]
         main_size, odd = layout.odd_sizes(paras)
@@ -702,8 +709,9 @@ def main():
             for tag in ('sz', 'szCs'):
                 set_attrs(get_or_make(rp, tag, RPR_ORDER), val=main_size)
         special = layout.own_layout(paras)
+        hanging, flat = layout.references(paras)
         own = [p for p in paras if text(p) and not (is_heading(p) or is_caption(p) or is_code(p) or is_list(p) or is_toc(p))]
-        plain = [p for p in own if p not in special]
+        plain = [p for p in own if p not in special and p not in flat]
         indents = [p.find('w:pPr/w:ind', NS) for p in plain if (ppr_sig(p)[2] or '0') != '0']
         chars = collections.Counter(i.get(q('firstLineChars')) for i in indents)
         first_chars = (majority(chars) or (None,))[0]
@@ -711,6 +719,18 @@ def main():
             first_chars = None
         if a.para == 'keep' and plain and not follow_majority(plain):
             a.para = 'indent' if indents else 'block'
+        model = next((p for p in plain if not any(soft_breaks(p))), None)
+        for p in flat:  # like the entries that hang already, else like the body text, with the APA 1.27 cm
+            if hanging:
+                like = collections.Counter(map(ppr_sig, hanging)).most_common(1)[0][0]
+                copy_layout(next(h for h in hanging if ppr_sig(h) == like), p, 'spacing', 'ind', 'jc')
+                if not layout.hangs(p):  # theirs comes from a style this entry does not have
+                    set_attrs(get_or_make(ppr(p), 'ind', PPR_ORDER), left=720, right=0, hanging=720)
+                special.add(p)
+            elif a.para == 'keep':
+                if model is not None:
+                    copy_layout(model, p, 'spacing', 'jc')
+                set_attrs(get_or_make(ppr(p), 'ind', PPR_ORDER), left=720, right=0, hanging=720)
         for p in own if a.para == 'keep' else special:
             sp = p.find('w:pPr/w:spacing', NS)
             if p.getprevious() is not None and p.getprevious().tag == q('tbl') \
@@ -759,6 +779,8 @@ def main():
         jc = 'left' if any(soft_breaks(p)) else 'both'
         if is_list(p):
             set_para(p, jc=jc, before=before, after=60, line=360, left=720 * (list_depth(p) + 1), hanging=360)
+        elif p in flat:
+            set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360, left=720, hanging=720)
         else:
             set_para(p, jc=jc, before=before, after=120 if a.para == 'indent' else 160, line=360,
                      first=720 if a.para == 'indent' else 0)

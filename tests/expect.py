@@ -270,7 +270,54 @@ def p10_cjk(orig, fixed):
     return bad + ([] if inds == ['200'] * 3 else [f'P10: two-character indents {inds}'])
 
 
+def hangs(path, *starts):
+    return {text(p)[:5]: (attr(p, 'w:pPr/w:ind', 'left') or '0', attr(p, 'w:pPr/w:ind', 'hanging') or '0', attr(p, 'w:pPr/w:spacing', 'line'))
+            for p in body(path).iter(q('p')) if text(p).startswith(starts)}
+
+
+def p11_references(orig, fixed):
+    """Author-date entries under References get the APA hanging indent; the note between them does not."""
+    bad = [f'P11: reference-indent is {v}, expected {w}' for path, w in ((orig, 'fail'), (fixed, 'ok'))
+           for v in [status(path, 'reference-indent').get('reference-indent')] if v != w]
+    got = hangs(fixed, 'Smith', 'Tan', 'Campus', '林', 'This', 'The survey')
+    want = {k: ('720', '720', '360') if k[:4] in ('Smit', 'Tan,', 'Camp', '林小明（') else ('0', '0', '360') for k in got}
+    return bad + ([] if got == want and len(got) == 6 else [f'P11: {got}'])
+
+
+def p12_references(orig, fixed):
+    """Entries that hang already show how the rest should look."""
+    got = hangs(fixed, 'Smith', 'Tan', 'Campus')
+    return [] if set(got.values()) == {('567', '567', '240')} and len(got) == 3 else [f'P12: {got}']
+
+
+def p13_references(orig, fixed):
+    got = hangs(fixed, '[1]', '[2]')
+    return ([] if {v[1] for v in got.values()} == {'0'} else [f'P13: numbered entries got a hanging indent {got}']) + \
+        [f'P13: false alarm {v}' for v in status(orig, 'reference-indent').values() if v != 'ok']
+
+
+def p14_between_tables(orig, fixed):
+    """A caption between two tables belongs to the side the other captions use, and two tables never touch
+    (Word would join them)."""
+    def order(path):
+        return ['T' if e.tag == q('tbl') else text(e)[:7] or '-' for e in body(path) if e.tag in (q('tbl'), q('p'))]
+    bad = [] if order(fixed) == order(orig) else [f'P14: order {order(orig)} -> {order(fixed)}']
+    for side in ('above', 'below'):  # Table 2 forced away from between the tables
+        two = fix_with(orig, 'p14_' + side, '--caption', side)
+        seq = order(two)
+        if any(x == y == 'T' for x, y in zip(seq, seq[1:])):
+            bad.append(f'P14: two tables touch {seq}')
+        t = seq.index('Table 2')
+        if side == 'above' and seq[t - 1:t + 4] != ['ChatGPT', 'Table 2', 'T', '-', 'T']:
+            bad.append(f'P14: Table 2 went to the wrong table {seq}')
+    return bad
+
+
 EXPECT = {
+    'p14_caption_between_tables': p14_between_tables,
+    'p11_references_flat': p11_references,
+    'p12_references_partly': p12_references,
+    'p13_references_numbered': p13_references,
     'p07_own_layout_uniform': p7_own_layout,
     'p08_own_layout_mixed': p7_own_layout,
     'p09_body_sizes': p9_body_sizes,

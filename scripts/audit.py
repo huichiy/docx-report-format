@@ -139,7 +139,9 @@ def audit(path):
     add('picture-align', len(aligned) > 1, f'alignment of pictures on their own line {aligned}', warn=kind == 'styled')
 
     # paragraphs
-    special = layout.own_layout(paras)
+    special, flat = layout.own_layout(paras), layout.references(paras)[1]
+    add('reference-indent', flat, f'{len(flat)} reference entries without a hanging indent' + (f': {[text(p)[:30] for p in flat[:3]]}' if flat else ''), warn=kind == 'styled')
+    special |= set(flat)
     if kind == 'styled':
         overrides = sum(1 for p in body_paras if p.find('w:pPr/w:ind', NS) is not None
                         or p.find('w:pPr/w:spacing', NS) is not None or p.find('w:pPr/w:jc', NS) is not None)
